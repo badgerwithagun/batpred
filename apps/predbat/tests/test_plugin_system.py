@@ -712,11 +712,113 @@ def _test_plugin_dirs_config(my_predbat):
     return failed
 
 
+def _test_watch_state(my_predbat):
+    """watch_state callbacks get changes of their entities on another thread, in order, survive an error, and stop at shutdown."""
+    import threading
+
+    import plugin_system as plugin_system_module
+
+    failed = False
+    base = _FakeBase()
+    ps = PluginSystem(base)
+    calls = []
+
+    def car_changed(entity_id, old_state, new_state):
+        """Record the change and the thread it ran on."""
+        calls.append((entity_id, old_state, new_state, threading.current_thread().name))
+
+    def broken(entity_id, old_state, new_state):
+        """Always raise."""
+        raise ValueError("broken watch")
+
+    ps.notify_state_change("binary_sensor.car", None, {"state": "on"})
+    if ps.state_thread is not None:
+        print("ERROR: no thread should start before anything is watched")
+        failed = True
+
+    ps.watch_state("binary_sensor.Car", car_changed)
+    ps.watch_state(["binary_sensor.car", "sensor.other"], broken)
+    ps.notify_state_change("binary_sensor.car", {"state": "off"}, {"state": "on"})
+    ps.notify_state_change("sensor.unwatched", None, {"state": "1"})
+    ps.notify_state_change("binary_sensor.car", {"state": "on"}, {"state": "off"})
+    ps.notify_state_change(None, None, None)
+    ps.state_queue.join()
+    expected = [("binary_sensor.car", {"state": "off"}, {"state": "on"}), ("binary_sensor.car", {"state": "on"}, {"state": "off"})]
+    if [call[:3] for call in calls] != expected:
+        print("ERROR: expected the two car changes in order, got {}".format(calls))
+        failed = True
+    if any(call[3] != "predbat-plugin-state" for call in calls):
+        print("ERROR: callbacks should run on the predbat-plugin-state thread, got {}".format([call[3] for call in calls]))
+        failed = True
+    if sum("Error calling state watch broken for binary_sensor.car" in message for message in base.log_messages) != 2:
+        print("ERROR: each failed call of the broken callback should be logged, got {}".format(base.log_messages))
+        failed = True
+    if not any("Watching state: binary_sensor.car, sensor.other -> broken" in message for message in base.log_messages):
+        print("ERROR: watch_state should log what it watches, got {}".format(base.log_messages))
+        failed = True
+
+    thread = ps.state_thread
+    ps.shutdown_plugins()
+    thread.join(timeout=5)
+    if thread.is_alive() or ps.state_thread is not None:
+        print("ERROR: shutdown_plugins should stop the state thread")
+        failed = True
+
+    # A full queue drops the change with a warning instead of blocking Home Assistant's connection
+    saved_size = plugin_system_module.STATE_QUEUE_SIZE
+    release = threading.Event()
+    try:
+        plugin_system_module.STATE_QUEUE_SIZE = 1
+        base = _FakeBase()
+        ps = PluginSystem(base)
+
+        def slow(entity_id, old_state, new_state):
+            """Wait until released."""
+            release.wait(5)
+
+        ps.watch_state("sensor.busy", slow)
+        ps.notify_state_change("sensor.busy", None, {"state": "1"})
+        for _ in range(100):
+            if ps.state_queue.unfinished_tasks == 1 and ps.state_queue.qsize() == 0:
+                break
+            threading.Event().wait(0.01)
+        ps.notify_state_change("sensor.busy", None, {"state": "2"})
+        ps.notify_state_change("sensor.busy", None, {"state": "3"})
+        if not any("dropped sensor.busy for slow" in message for message in base.log_messages):
+            print("ERROR: a change beyond the queue size should be dropped with a warning, got {}".format(base.log_messages))
+            failed = True
+    finally:
+        plugin_system_module.STATE_QUEUE_SIZE = saved_size
+        release.set()
+        ps.shutdown_plugins()
+
+    # Predbat passes every state change it hears about to the plugin system
+    if my_predbat is not None:
+        from tests.test_infra import run_async
+
+        saved = getattr(my_predbat, "plugin_system", None)
+        try:
+            base = _FakeBase()
+            my_predbat.plugin_system = PluginSystem(base)
+            calls.clear()
+            my_predbat.plugin_system.watch_state("binary_sensor.car", car_changed)
+            run_async(my_predbat.trigger_watch_list("binary_sensor.car", None, {"state": "off"}, {"state": "on"}))
+            my_predbat.plugin_system.state_queue.join()
+            if [call[:3] for call in calls] != [("binary_sensor.car", {"state": "off"}, {"state": "on"})]:
+                print("ERROR: trigger_watch_list should pass the change to watch_state callbacks, got {}".format(calls))
+                failed = True
+            my_predbat.plugin_system.shutdown_plugins()
+        finally:
+            my_predbat.plugin_system = saved
+    return failed
+
+
 _SUBTESTS = [
     ("init_state", _test_init_state),
     ("register_hook", _test_register_hook),
     ("call_hooks", _test_call_hooks),
     ("chain_hooks", _test_chain_hooks),
+    ("watch_state", _test_watch_state),
     ("adjust_io_slots", _test_adjust_io_slots),
     ("discover_strategies", _test_discover_strategies),
     ("discover_log_lines", _test_discover_log_lines),

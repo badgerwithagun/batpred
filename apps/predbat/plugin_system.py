@@ -17,7 +17,12 @@ import importlib
 import importlib.util
 import inspect
 import os
+import queue
+import threading
 from typing import List, Callable
+
+# State changes waiting for watch_state callbacks; beyond this many, new ones are dropped with a warning
+STATE_QUEUE_SIZE = 1000
 
 
 class PluginSystem:
@@ -30,6 +35,11 @@ class PluginSystem:
         self.log = base.log
         self.plugins = {}
         self.hooks = {"on_init": [], "on_update": [], "on_shutdown": [], "on_web_start": [], "adjust_io_slots": []}
+        # entity_id -> callbacks registered with watch_state(), and the thread that runs them
+        self.state_watches = {}
+        self.state_queue = None
+        self.state_thread = None
+        self.state_lock = threading.Lock()
 
     def register_hook(self, hook_name: str, callback: Callable):
         """
@@ -85,6 +95,61 @@ class PluginSystem:
             if result is not None:
                 value = result
         return value
+
+    def watch_state(self, entity_ids, callback: Callable):
+        """
+        Call a function whenever the state of one of these Home Assistant entities changes
+
+        The callback is called as callback(entity_id, old_state, new_state), with Home Assistant's state objects
+        (dicts with state, attributes and the rest; old_state can be None). Only changes of the state itself are
+        passed: an attribute that changes on its own is not. Callbacks run one at a time, in the order the changes
+        arrived, on a thread of their own, so they can take a moment and call services without holding up Predbat's
+        connection to Home Assistant. A callback that raises is logged and the next change still reaches it.
+
+        Args:
+            entity_ids (str | List[str]): The entity or entities to watch
+            callback (Callable): Function to call on each change
+        """
+        if isinstance(entity_ids, str):
+            entity_ids = [entity_ids]
+        with self.state_lock:
+            for entity_id in entity_ids:
+                self.state_watches.setdefault(entity_id.lower(), []).append(callback)
+            if self.state_thread is None:
+                self.state_queue = queue.Queue(maxsize=STATE_QUEUE_SIZE)
+                self.state_thread = threading.Thread(target=self._run_state_callbacks, name="predbat-plugin-state", daemon=True)
+                self.state_thread.start()
+        self.log(f"Watching state: {', '.join(entity_ids)} -> {callback.__name__}")
+
+    def notify_state_change(self, entity_id, old_state, new_state):
+        """
+        Queue a state change for the watch_state callbacks of that entity, if it has any
+
+        Called from Predbat's Home Assistant connection for every state change, so it only queues the change.
+        """
+        callbacks = self.state_watches.get(entity_id.lower(), []) if entity_id else []
+        for callback in callbacks:
+            try:
+                self.state_queue.put_nowait((callback, entity_id, old_state, new_state))
+            except queue.Full:
+                self.log(f"Warn: Plugin state changes are not being handled fast enough, dropped {entity_id} for {callback.__name__}")
+
+    def _run_state_callbacks(self):
+        """
+        Run queued watch_state callbacks until shutdown_plugins() queues None
+        """
+        while True:
+            item = self.state_queue.get()
+            try:
+                if item is None:
+                    return
+                callback, entity_id, old_state, new_state = item
+                try:
+                    callback(entity_id, old_state, new_state)
+                except Exception as e:
+                    self.log(f"Error calling state watch {callback.__name__} for {entity_id}: {e}")
+            finally:
+                self.state_queue.task_done()
 
     def default_plugin_dirs(self) -> List[str]:
         """
@@ -236,6 +301,11 @@ class PluginSystem:
         Shutdown all plugins gracefully
         """
         self.call_hooks("on_shutdown")
+
+        with self.state_lock:
+            if self.state_thread is not None:
+                self.state_queue.put(None)
+                self.state_thread = None
 
         for plugin_name, plugin in self.plugins.items():
             if hasattr(plugin, "shutdown"):
