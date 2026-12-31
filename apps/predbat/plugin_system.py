@@ -86,6 +86,32 @@ class PluginSystem:
                 value = result
         return value
 
+    def default_plugin_dirs(self) -> List[str]:
+        """
+        The directories discover_plugins() searches when it is given none
+
+        Predbat's own directory, a plugins directory inside it and one next to it, then any directories set
+        with plugin_dirs in apps.yaml (a path or a list of paths), then any in the PREDBAT_PLUGIN_DIRS
+        environment variable (separated by os.pathsep). apps.yaml is read before plugins are discovered.
+
+        Returns:
+            List[str]: The directories, in the order they are searched
+        """
+        plugin_dirs = [
+            os.path.dirname(__file__),  # Same directory as predbat files
+            os.path.join(os.path.dirname(__file__), "plugins"),  # plugins subdirectory
+            os.path.join(os.path.dirname(__file__), "..", "plugins"),  # plugins in parent
+        ]
+        configured = (getattr(self.base, "args", None) or {}).get("plugin_dirs")
+        if isinstance(configured, str):
+            configured = [configured]
+        if isinstance(configured, list):
+            plugin_dirs += [directory for directory in configured if isinstance(directory, str) and directory]
+        elif configured is not None:
+            self.log(f"Warn: plugin_dirs in apps.yaml must be a path or a list of paths, got {configured}")
+        plugin_dirs += [directory for directory in os.environ.get("PREDBAT_PLUGIN_DIRS", "").split(os.pathsep) if directory]
+        return plugin_dirs
+
     def discover_plugins(self, plugin_dirs: List[str] = None):
         """
         Auto-discover plugins in specified directories
@@ -94,12 +120,7 @@ class PluginSystem:
             plugin_dirs (List[str]): List of directories to search for plugins
         """
         if plugin_dirs is None:
-            # Default plugin directories
-            plugin_dirs = [
-                os.path.dirname(__file__),  # Same directory as predbat files
-                os.path.join(os.path.dirname(__file__), "plugins"),  # plugins subdirectory
-                os.path.join(os.path.dirname(__file__), "..", "plugins"),  # plugins in parent
-            ]
+            plugin_dirs = self.default_plugin_dirs()
 
         discovered_count = 0
 
