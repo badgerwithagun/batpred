@@ -2833,6 +2833,36 @@ class Fetch:
             planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
         return planned if isinstance(planned, list) else None
 
+    def adjust_io_slots(self, entity_id_list):
+        """
+        Pass each Octopus Intelligent car's dispatches through the plugins' adjust_io_slots hooks
+
+        Each callback is given the car's dispatches (a list in the Octopus format: start, end, charge_in_kwh, source,
+        location) and the car number, and returns the list to use, or None to leave it as it is. Callbacks run in
+        the order they were registered, each on the last one's result. A result that isn't a list of dispatches
+        Predbat can decode is logged and ignored, so the car keeps the dispatches it had. The adjusted list goes on to
+        the car's charging slots, the cheap rates and the slot change check, so a change replans like one from Octopus.
+        """
+        plugin_system = getattr(self, "plugin_system", None)
+        if not plugin_system or not plugin_system.hooks.get("adjust_io_slots"):
+            return
+        for car_n in range(min(len(entity_id_list), self.num_cars)):
+            if not entity_id_list[car_n]:
+                continue
+            slots = self.octopus_slots[car_n]
+            adjusted = plugin_system.chain_hooks("adjust_io_slots", [dict(slot) for slot in slots], car_n=car_n)
+            try:
+                if not isinstance(adjusted, list):
+                    raise TypeError("not a list")
+                for slot in adjusted:
+                    self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                self.log("Warn: Plugin adjust_io_slots result for car {} ignored, it is not a list of dispatches ({}): {}".format(car_n, e, adjusted))
+                continue
+            if adjusted != slots:
+                self.log("Car {} dispatches adjusted by plugins from {} to {}".format(car_n, slots, adjusted))
+            self.octopus_slots[car_n] = adjusted
+
     def fetch_sensor_data_cars(self, save=True):
         """
         Fetch car specific data such as Octopus intelligent slots and vehicle data if we can get it, and calculate current SoC and limits based on that
@@ -3081,6 +3111,10 @@ class Fetch:
                 self.octopus_cap_record(datetime.now(timezone.utc), save="cycle")
                 self.octopus_cap_idle = self.octopus_cap_idle_load()
                 self.octopus_cap_idle_midnight = self.midnight_utc
+
+            # Plugins can add, remove or change each car's dispatches here, once Octopus's are all in and before they
+            # become the car's charging slots and the cheap rates (rate_add_io_slots())
+            self.adjust_io_slots(entity_id_list)
 
             # Use octopus slots for charging - process for each car
             if self.octopus_intelligent_charging:
