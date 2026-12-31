@@ -2137,6 +2137,7 @@ class Fetch:
             self.load_saving_slot(self.saving_slots_unpriced(), import_rates, export=False, scale_only=True)
             self.load_free_slot(self.octopus_free_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             load_axle_slot(self, self.axle_sessions, import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            import_rates = self.adjust_session_rates(import_rates, False, self.rate_import_replicated, save=save)
             # Snapshot which minutes a saving/free/Axle session tagged "saving" here, before
             # basic_rates()/apply_manual_rates() below get a chance to overwrite rate_replicate with
             # their own "increment"/"user" tag on the same minute - a supported combination (an
@@ -2194,6 +2195,7 @@ class Fetch:
             if self.rate_export_max > 0:
                 self.load_saving_slot(self.saving_slots_priced(), export_rates, export=True, rate_replicate=self.rate_export_replicated)
             load_axle_slot(self, self.axle_sessions, export_rates, export=True, rate_replicate=self.rate_export_replicated)
+            export_rates = self.adjust_session_rates(export_rates, True, self.rate_export_replicated, save=save)
             # See the import block's equivalent comment above (GH#5050).
             self.rate_export_saving_minutes = {minute for minute, tag in self.rate_export_replicated.items() if tag == "saving"}
             export_rates, self.rate_export_pre_saving = self.apply_rate_overrides(
@@ -2832,6 +2834,41 @@ class Fetch:
         if not isinstance(planned, list):
             planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
         return planned if isinstance(planned, list) else None
+
+    def adjust_session_rates(self, rates, export, rate_replicate, save=True):
+        """
+        Pass the import or export rates through the plugins' adjust_session_rates hooks
+
+        Runs once Predbat's own saving, free and Axle sessions are in the rates and before the rate overrides, so a
+        plugin can add a session Predbat doesn't know of (one from another provider, for example) and the overrides
+        still have the last word. Each callback is given a copy of the rates (minute from midnight UTC -> p/kWh) with
+        export and save as keyword arguments, and returns the rates to use, or None to leave them as they are. A
+        result that isn't the same minutes with numeric rates is logged and ignored. Minutes whose rate a plugin
+        changed are tagged as session minutes, as Predbat's own sessions are, so the rate thresholds leave them out.
+        Compared tariffs (compare.py) don't get them.
+        """
+        plugin_system = getattr(self, "plugin_system", None)
+        if not plugin_system or not plugin_system.hooks.get("adjust_session_rates"):
+            return rates
+        kind = "export" if export else "import"
+        adjusted = plugin_system.chain_hooks("adjust_session_rates", dict(rates), export=export, save=save)
+        try:
+            if not isinstance(adjusted, dict):
+                raise TypeError("not a dict of minute to rate")
+            if adjusted.keys() != rates.keys():
+                raise ValueError("the minutes differ from the rates given")
+            for minute, rate in adjusted.items():
+                if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                    raise TypeError("minute {} has rate {}".format(minute, rate))
+        except (TypeError, ValueError) as e:
+            self.log("Warn: Plugin adjust_session_rates result for {} ignored ({})".format(kind, e))
+            return rates
+        changed = [minute for minute in adjusted if adjusted[minute] != rates[minute]]
+        for minute in changed:
+            rate_replicate[minute] = "saving"
+        if changed and save:
+            self.log("Plugins adjusted {} {} rates between {} and {}".format(len(changed), kind, self.time_abs_str(min(changed)), self.time_abs_str(max(changed) + 1)))
+        return adjusted
 
     def adjust_io_slots(self, entity_id_list):
         """

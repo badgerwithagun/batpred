@@ -34,7 +34,7 @@ class PluginSystem:
         self.base = base
         self.log = base.log
         self.plugins = {}
-        self.hooks = {"on_init": [], "on_update": [], "on_shutdown": [], "on_web_start": [], "adjust_io_slots": []}
+        self.hooks = {"on_init": [], "on_update": [], "on_shutdown": [], "on_web_start": [], "adjust_io_slots": [], "adjust_session_rates": []}
         # entity_id -> callbacks registered with watch_state(), and the thread that runs them
         self.state_watches = {}
         self.state_queue = None
