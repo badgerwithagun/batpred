@@ -22,6 +22,9 @@ import os
 import shutil
 import tempfile
 
+from datetime import timedelta
+
+from const import TIME_FORMAT
 from plugin_system import PluginSystem, PredBatPlugin
 
 
@@ -216,7 +219,7 @@ def _test_init_state(my_predbat):
     if ps.plugins != {}:
         print("ERROR: plugins should start empty, got {}".format(ps.plugins))
         return True
-    if set(ps.hooks) != {"on_init", "on_update", "on_shutdown", "on_web_start"}:
+    if set(ps.hooks) != {"on_init", "on_update", "on_shutdown", "on_web_start", "adjust_io_slots"}:
         print("ERROR: unexpected default hooks {}".format(ps.hooks))
         return True
     if any(ps.hooks[name] for name in ps.hooks):
@@ -546,10 +549,130 @@ def _test_predbat_plugin_base(my_predbat):
     return False
 
 
+def _test_chain_hooks(my_predbat):
+    """chain_hooks passes the value through each callback in order, keeps it on None or a raise, and returns it for an unknown hook."""
+    base = _FakeBase()
+    ps = PluginSystem(base)
+    seen = []
+
+    def add_one(value, step=None):
+        """Appends one item and records the context."""
+        seen.append(step)
+        return value + [1]
+
+    def keep(value, step=None):
+        """Leaves the value as it is."""
+        return None
+
+    def bad(value, step=None):
+        """Always raises, to exercise the containment."""
+        raise RuntimeError("hook exploded")
+
+    def add_two(value, step=None):
+        """Appends a second item, after the first callback's."""
+        return value + [2]
+
+    for callback in (add_one, keep, bad, add_two):
+        ps.register_hook("adjust_io_slots", callback)
+    result = ps.chain_hooks("adjust_io_slots", [0], step="x")
+    if result != [0, 1, 2] or seen != ["x"]:
+        print("ERROR: chain_hooks should give [0, 1, 2] with the context passed, got {} and {}".format(result, seen))
+        return True
+    errors = [message for message in base.log_messages if "Error calling hook adjust_io_slots callback bad" in message]
+    if len(errors) != 1:
+        print("ERROR: the raising callback should be contained and logged once, got {}".format(base.log_messages))
+        return True
+    if ps.chain_hooks("on_never_registered", "same") != "same":
+        print("ERROR: an unknown hook should return the value given")
+        return True
+    return False
+
+
+def _dispatch(my_predbat, start_minute, end_minute):
+    """A raw Octopus dispatch covering start_minute to end_minute past midnight."""
+    start = my_predbat.midnight_utc + timedelta(minutes=start_minute)
+    end = my_predbat.midnight_utc + timedelta(minutes=end_minute)
+    return {"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT), "charge_in_kwh": 2.0, "source": "smart-charge", "location": "AT_HOME"}
+
+
+def _test_adjust_io_slots(my_predbat):
+    """adjust_io_slots replaces a car's dispatches with the plugins' result, ignores an invalid one, and the added dispatch is priced as a slot."""
+    if my_predbat is None:
+        return False
+    saved = {name: getattr(my_predbat, name, None) for name in ("plugin_system", "octopus_slots", "num_cars", "forecast_minutes", "rate_min_base", "rate_max_base", "dynamic_load_car_effective")}
+    saved_args = {name: my_predbat.args.get(name, None) for name in ("octopus_slot_low_rate", "octopus_slot_max")}
+    failed = False
+    try:
+        my_predbat.num_cars = 1
+        official = _dispatch(my_predbat, 13 * 60, 14 * 60)
+        added = _dispatch(my_predbat, 17 * 60, 18 * 60)
+
+        my_predbat.plugin_system = None
+        my_predbat.octopus_slots = [[dict(official)]]
+        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        if my_predbat.octopus_slots != [[official]]:
+            print("ERROR: with no plugin system the dispatches should be unchanged, got {}".format(my_predbat.octopus_slots))
+            failed = True
+
+        plugin_system = PluginSystem(my_predbat)
+        received = []
+
+        def add_window(slots, car_n=None):
+            """Records what it was given and adds a dispatch."""
+            received.append((car_n, list(slots)))
+            return slots + [dict(added)]
+
+        plugin_system.register_hook("adjust_io_slots", add_window)
+        my_predbat.plugin_system = plugin_system
+        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        if received != [(0, [official])]:
+            print("ERROR: the plugin should be given car 0's dispatches, got {}".format(received))
+            failed = True
+        if my_predbat.octopus_slots != [[official, added]]:
+            print("ERROR: the plugin's dispatch should follow Octopus's, got {}".format(my_predbat.octopus_slots))
+            failed = True
+
+        my_predbat.octopus_slots = [[dict(official)]]
+        my_predbat.adjust_io_slots([None])
+        if my_predbat.octopus_slots != [[official]]:
+            print("ERROR: a car with no dispatch sensor should be left alone, got {}".format(my_predbat.octopus_slots))
+            failed = True
+
+        plugin_system.hooks["adjust_io_slots"] = [lambda slots, car_n=None: [{"start": "not a time", "end": "later"}]]
+        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        if my_predbat.octopus_slots != [[official]]:
+            print("ERROR: an undecodable result should be ignored, got {}".format(my_predbat.octopus_slots))
+            failed = True
+
+        plugin_system.hooks["adjust_io_slots"] = [add_window]
+        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.forecast_minutes = 2 * 24 * 60
+        my_predbat.args["octopus_slot_low_rate"] = True
+        my_predbat.args["octopus_slot_max"] = 48
+        my_predbat.rate_min_base = 4.0
+        my_predbat.rate_max_base = 30.0
+        my_predbat.dynamic_load_car_effective = {}
+        rates = my_predbat.rate_add_io_slots(0, {minute: 30.0 for minute in range(2 * 24 * 60)}, my_predbat.octopus_slots[0])
+        if rates[17 * 60] != 4.0 or rates[17 * 60 + 59] != 4.0 or rates[18 * 60] != 30.0:
+            print("ERROR: the added dispatch should be priced at the slot rate, got {} {} {}".format(rates[17 * 60], rates[17 * 60 + 59], rates[18 * 60]))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        for name, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(name, None)
+            else:
+                my_predbat.args[name] = value
+    return failed
+
+
 _SUBTESTS = [
     ("init_state", _test_init_state),
     ("register_hook", _test_register_hook),
     ("call_hooks", _test_call_hooks),
+    ("chain_hooks", _test_chain_hooks),
+    ("adjust_io_slots", _test_adjust_io_slots),
     ("discover_strategies", _test_discover_strategies),
     ("discover_log_lines", _test_discover_log_lines),
     ("discover_broken_plugin", _test_discover_broken_plugin),
