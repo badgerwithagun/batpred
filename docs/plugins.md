@@ -62,6 +62,8 @@ A method with a hook's name that is not registered this way is never called. The
 - `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
 
+To react to Home Assistant within seconds, between update cycles, see [Reacting to state changes](#reacting-to-state-changes).
+
 `on_shutdown` and a plugin's `shutdown()` method exist in the plugin system, but Predbat does not currently call them when it stops.
 
 ## Adjusting Intelligent dispatches
@@ -84,6 +86,25 @@ class ExpectedDispatchPlugin:
 ```
 
 The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
+
+## Reacting to state changes
+
+A plugin can have a function called whenever the state of a Home Assistant entity changes, without waiting for the next update cycle. Call `plugin_system.watch_state(entity_ids, callback)` with an entity ID or a list of them, usually from `register_hooks`. The callback is called as `callback(entity_id, old_state, new_state)` with Home Assistant's state objects (`old_state` can be `None`).
+
+```python
+class CarHoldPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        plugin_system.watch_state("binary_sensor.car_charging", self.car_changed)
+
+    def car_changed(self, entity_id, old_state, new_state):
+        if new_state and new_state.get("state") == "on":
+            self.base.call_service_wrapper("select/select_option", entity_id="select.battery_mode", option="Standby")
+```
+
+Only changes of the state itself are passed. An attribute that changes on its own, with the same state, is not. Predbat's own copy of the entity is updated before the callback is queued, so `self.base.get_state_wrapper()` gives the new state or a later one. Callbacks run one at a time, in the order the changes arrived, on a thread of their own, so they can call services without holding up Predbat's connection to Home Assistant. They can run while an update cycle is running. A callback that raises is logged, and the next change still reaches it. If callbacks fall more than 1000 changes behind, new changes are logged and dropped.
 
 ## Plugin pages and navigation
 

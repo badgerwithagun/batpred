@@ -1641,6 +1641,9 @@ class UserInterface:
         for entity in self.watch_list:
             if entity_id == entity:
                 await self.watch_event(entity, attribute, old, new, None)
+        plugin_system = getattr(self, "plugin_system", None)
+        if plugin_system:
+            plugin_system.notify_state_change(entity_id, old, new)
 
     async def trigger_callback(self, service_data):
         """
