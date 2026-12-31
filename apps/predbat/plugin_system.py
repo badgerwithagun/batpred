@@ -29,7 +29,7 @@ class PluginSystem:
         self.base = base
         self.log = base.log
         self.plugins = {}
-        self.hooks = {"on_init": [], "on_update": [], "on_shutdown": [], "on_web_start": []}
+        self.hooks = {"on_init": [], "on_update": [], "on_shutdown": [], "on_web_start": [], "adjust_io_slots": []}
 
     def register_hook(self, hook_name: str, callback: Callable):
         """
@@ -59,6 +59,32 @@ class PluginSystem:
                     callback(*args, **kwargs)
                 except Exception as e:
                     self.log(f"Error calling hook {hook_name} callback {callback.__name__}: {e}")
+
+    def chain_hooks(self, hook_name: str, value, **kwargs):
+        """
+        Pass a value through every callback registered for a hook, in registration order, and return the result
+
+        Each callback is called with the current value and the keyword arguments, and returns the value to pass on,
+        or None to pass the current one on unchanged. A callback that raises is logged and skipped, so one broken
+        plugin can't stop the others or lose the value.
+
+        Args:
+            hook_name (str): Name of the hook to call
+            value: The value the first callback is given
+            **kwargs: Context passed to every callback
+
+        Returns:
+            The value the last callback returned, or the value given when no callback changed it
+        """
+        for callback in self.hooks.get(hook_name, []):
+            try:
+                result = callback(value, **kwargs)
+            except Exception as e:
+                self.log(f"Error calling hook {hook_name} callback {callback.__name__}: {e}")
+                continue
+            if result is not None:
+                value = result
+        return value
 
     def discover_plugins(self, plugin_dirs: List[str] = None):
         """

@@ -49,10 +49,32 @@ A method with a hook's name that is not registered this way is never called. The
 
 - `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
 - `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
+- `adjust_io_slots` - each update cycle, for each Octopus Intelligent car, once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
 - `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
 
 `on_shutdown` and a plugin's `shutdown()` method exist in the plugin system, but Predbat does not currently call them when it stops.
+
+## Adjusting Intelligent dispatches
+
+A plugin can add, remove or change an Octopus Intelligent car's dispatches before Predbat uses them. Register a callback for `adjust_io_slots`. It is called with the car's dispatches, a list in the Octopus format (`start`, `end`, `charge_in_kwh`, `source`, `location`, times as `%Y-%m-%dT%H:%M:%S%z`), and `car_n`, the car's number. It returns the list to use, or `None` to leave the dispatches as they are.
+
+```python
+class ExpectedDispatchPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        plugin_system.register_hook("adjust_io_slots", self.adjust_io_slots)
+
+    def adjust_io_slots(self, slots, car_n):
+        # A dispatch we know is coming: 17:00 to 18:00 today
+        start = self.base.midnight_utc.replace(hour=17)
+        end = self.base.midnight_utc.replace(hour=18)
+        return slots + [{"start": start.isoformat(), "end": end.isoformat(), "charge_in_kwh": 4.0, "source": "smart-charge", "location": "AT_HOME"}]
+```
+
+The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
 
 ## Plugin pages and navigation
 
