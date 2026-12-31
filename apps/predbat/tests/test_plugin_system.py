@@ -667,6 +667,51 @@ def _test_adjust_io_slots(my_predbat):
     return failed
 
 
+def _test_plugin_dirs_config(my_predbat):
+    """default_plugin_dirs() adds plugin_dirs from apps.yaml and PREDBAT_PLUGIN_DIRS, and discovery loads a plugin from one."""
+    failed = False
+    saved_env = os.environ.pop("PREDBAT_PLUGIN_DIRS", None)
+    try:
+        base = _FakeBase()
+        ps = PluginSystem(base)
+        defaults = ps.default_plugin_dirs()
+        if len(defaults) != 3:
+            print("ERROR: with no plugin_dirs there should be the 3 built-in directories, got {}".format(defaults))
+            failed = True
+
+        base.args = {"plugin_dirs": "/one"}
+        if ps.default_plugin_dirs() != defaults + ["/one"]:
+            print("ERROR: a single plugin_dirs path should be added, got {}".format(ps.default_plugin_dirs()))
+            failed = True
+
+        base.args = {"plugin_dirs": ["/one", "", 7, "/two"]}
+        os.environ["PREDBAT_PLUGIN_DIRS"] = os.pathsep.join(["/three", "", "/four"])
+        if ps.default_plugin_dirs() != defaults + ["/one", "/two", "/three", "/four"]:
+            print("ERROR: plugin_dirs entries then PREDBAT_PLUGIN_DIRS should be added, skipping empty and non-string ones, got {}".format(ps.default_plugin_dirs()))
+            failed = True
+        os.environ.pop("PREDBAT_PLUGIN_DIRS", None)
+
+        base.args = {"plugin_dirs": {"not": "a path"}}
+        if ps.default_plugin_dirs() != defaults or not any("plugin_dirs in apps.yaml must be a path" in message for message in base.log_messages):
+            print("ERROR: an invalid plugin_dirs should be ignored with a warning, got {} and {}".format(ps.default_plugin_dirs(), base.log_messages))
+            failed = True
+
+        with _persistent_plugin_dir("configured_dir") as directory:
+            _write(directory, "configured_dir_plugin.py", "class ConfiguredDirPlugin:\n    def __init__(self, base):\n        self.base = base\n")
+            base = _FakeBase()
+            base.args = {"plugin_dirs": [directory]}
+            ps = PluginSystem(base)
+            ps.discover_plugins()
+            if "configured_dir_plugin" not in ps.plugins:
+                print("ERROR: a plugin in a plugin_dirs directory should be loaded, got {}".format(list(ps.plugins)))
+                failed = True
+    finally:
+        os.environ.pop("PREDBAT_PLUGIN_DIRS", None)
+        if saved_env is not None:
+            os.environ["PREDBAT_PLUGIN_DIRS"] = saved_env
+    return failed
+
+
 _SUBTESTS = [
     ("init_state", _test_init_state),
     ("register_hook", _test_register_hook),
@@ -680,6 +725,7 @@ _SUBTESTS = [
     ("discover_second_stage_failures", _test_discover_second_stage_failures),
     ("discover_missing_dir", _test_discover_missing_dir),
     ("discover_default_dirs", _test_discover_default_dirs),
+    ("plugin_dirs_config", _test_plugin_dirs_config),
     ("load_plugin_missing_file", _test_load_plugin_missing_file),
     ("load_plugin_hook_failure", _test_load_plugin_hook_failure),
     ("shutdown_plugins", _test_shutdown_plugins),

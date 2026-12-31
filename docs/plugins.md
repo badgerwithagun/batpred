@@ -12,6 +12,15 @@ A plugin is a Python file whose name ends in `_plugin.py`. At start-up Predbat l
 - a `plugins` directory inside it
 - a `plugins` directory next to it (`../plugins`)
 
+You can add more directories with `plugin_dirs` in `apps.yaml`, a path or a list of paths, or the `PREDBAT_PLUGIN_DIRS` environment variable (paths separated by `:`). They are searched after the three above. For example, to keep your plugins with your Home Assistant configuration, which the Predbat app can read at `/homeassistant`:
+
+```yaml
+  plugin_dirs:
+    - /homeassistant/predbat/plugins
+```
+
+Plugins are only loaded when Predbat starts, so restart Predbat after adding or changing one.
+
 In each file Predbat uses the first of these that it finds, checking classes in alphabetical order of name, including classes the file imports:
 
 1. a class whose name ends in `Plugin`

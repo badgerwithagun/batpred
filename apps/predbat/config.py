@@ -3209,6 +3209,7 @@ APPS_SCHEMA = {
     "inverter_clock_skew_discharge_start": {"type": "integer", "description": "Minutes added when programming forced-discharge start times to compensate for an inaccurate inverter clock."},
     "inverter_clock_skew_discharge_end": {"type": "integer", "description": "Minutes added when programming forced-discharge end times to compensate for an inaccurate inverter clock."},
     "predbat_repository": {"type": "string", "empty": True, "description": "Git repository used by Predbat's updater. Change this only to test a fork or development branch."},
+    "plugin_dirs": {"type": "string|string_list", "empty": False, "description": "Extra directories to load plugins (*_plugin.py files) from at start-up, as well as Predbat's own."},
     "predbat_branch": {"type": "string|string_list", "empty": False, "description": "Extra Predbat branches to offer in the select.predbat_update drop-down, for testing a branch or pull request."},
     "solcast_api_key": {"type": "string", "empty": False, "description": "Solcast API key used to download site-level solar forecasts directly."},
     "solcast_host": {"type": "string", "empty": False, "description": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint."},
