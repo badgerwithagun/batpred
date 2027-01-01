@@ -219,7 +219,7 @@ def _test_init_state(my_predbat):
     if ps.plugins != {}:
         print("ERROR: plugins should start empty, got {}".format(ps.plugins))
         return True
-    if set(ps.hooks) != {"on_init", "on_update", "on_shutdown", "on_web_start", "adjust_io_slots"}:
+    if set(ps.hooks) != {"on_init", "on_update", "on_shutdown", "on_web_start", "adjust_io_slots", "adjust_session_rates"}:
         print("ERROR: unexpected default hooks {}".format(ps.hooks))
         return True
     if any(ps.hooks[name] for name in ps.hooks):
@@ -932,6 +932,60 @@ def _test_watch_state(my_predbat):
     return failed
 
 
+def _test_adjust_session_rates(my_predbat):
+    """adjust_session_rates passes the rates through the plugins, tags changed minutes as sessions, ignores an invalid result, and runs in fetch."""
+    if my_predbat is None:
+        return False
+    saved_plugin_system = getattr(my_predbat, "plugin_system", None)
+    failed = False
+    try:
+        rates = {minute: 20.0 for minute in range(0, 24 * 60)}
+        replicate = {}
+
+        my_predbat.plugin_system = None
+        if my_predbat.adjust_session_rates(rates, False, replicate) is not rates:
+            print("ERROR: without plugins the rates should come back as they are")
+            failed = True
+
+        calls = []
+
+        def free_hour(rates, export, save):
+            """Pay 30p/kWh for import from 13:00 to 14:00."""
+            calls.append((export, save))
+            if export:
+                return None
+            for minute in range(13 * 60, 14 * 60):
+                rates[minute] -= 30
+            return rates
+
+        my_predbat.plugin_system = PluginSystem(my_predbat)
+        my_predbat.plugin_system.register_hook("adjust_session_rates", free_hour)
+        adjusted = my_predbat.adjust_session_rates(rates, False, replicate, save=False)
+        if adjusted[13 * 60] != -10.0 or adjusted[12 * 60] != 20.0 or rates[13 * 60] != 20.0:
+            print("ERROR: the hook should change 13:00 to 14:00 on a copy, got {} {} and original {}".format(adjusted[13 * 60], adjusted[12 * 60], rates[13 * 60]))
+            failed = True
+        if sorted(replicate) != list(range(13 * 60, 14 * 60)) or set(replicate.values()) != {"saving"}:
+            print("ERROR: changed minutes should be tagged as session minutes, got {} minutes {}".format(len(replicate), set(replicate.values())))
+            failed = True
+        if calls != [(False, False)]:
+            print("ERROR: the hook should get export and save, got {}".format(calls))
+            failed = True
+        export_rates = {minute: 15.0 for minute in range(0, 60)}
+        if my_predbat.adjust_session_rates(export_rates, True, {}) != export_rates:
+            print("ERROR: None from the hook should leave the export rates as they are")
+            failed = True
+
+        for bad, label in (([1, 2], "a list"), ({0: 1.0}, "missing minutes"), ({**rates, 0: "free"}, "a non-numeric rate")):
+            my_predbat.plugin_system = PluginSystem(my_predbat)
+            my_predbat.plugin_system.register_hook("adjust_session_rates", lambda rates, export, save, bad=bad: bad)
+            if my_predbat.adjust_session_rates(rates, False, {}) is not rates:
+                print("ERROR: {} should be ignored".format(label))
+                failed = True
+    finally:
+        my_predbat.plugin_system = saved_plugin_system
+    return failed
+
+
 _SUBTESTS = [
     ("init_state", _test_init_state),
     ("register_hook", _test_register_hook),
@@ -940,6 +994,7 @@ _SUBTESTS = [
     ("watch_state", _test_watch_state),
     ("discover_order", _test_discover_order),
     ("adjust_io_slots", _test_adjust_io_slots),
+    ("adjust_session_rates", _test_adjust_session_rates),
     ("adjust_io_slots_unwired", _test_adjust_io_slots_unwired),
     ("discover_strategies", _test_discover_strategies),
     ("discover_log_lines", _test_discover_log_lines),

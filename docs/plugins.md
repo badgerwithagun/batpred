@@ -59,6 +59,7 @@ A method with a hook's name that is not registered this way is never called. The
 - `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
 - `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
 - `adjust_io_slots` - each update cycle, for each Octopus Intelligent car (and each car with no dispatch sensor), once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
+- `adjust_session_rates` - each update cycle, for the import rates and then the export rates, once Predbat's own saving, free and Axle sessions are in and before the rate overrides. See [Adding sessions to the rates](#adding-sessions-to-the-rates).
 - `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
 
@@ -90,6 +91,30 @@ The list a callback returns goes on everywhere Octopus's own dispatches go: the 
 The callbacks are also called for a car with no dispatch sensor, with an empty list. Octopus Direct wires no sensor for a device Octopus reports as suspended (Smart Control off), so a plugin that plans the car's next charge can add it before turning Smart Control on. The dispatches it returns become the car's charging slots and cheap rates in the same way, and the car isn't planned by Predbat's own car planner, even with `car_charging_plan_enable` off. With `octopus_intelligent_charging` off they aren't called for such a car.
 
 A dispatch a callback adds can carry `"trusted": True`. With `octopus_intelligent_trust_slots` off, Predbat doesn't believe a car's dispatches, or give them the cheap rate, until the car is seen charging in one. A trusted dispatch still to end makes the car trusted from the start, as the switch being on would, because the plugin starts that charge itself. The check is per car, so the car's other dispatches are trusted with it. A car that stays idle in a dispatch past the grace time is still cancelled.
+
+## Adding sessions to the rates
+
+A plugin can change the import or export rates where a session Predbat doesn't know of applies, for example free or paid electricity from another provider. Register a callback for `adjust_session_rates`. It is called with a copy of the rates, a dict from minute (counted from midnight UTC today) to rate in p/kWh, and the keyword arguments `export` (False for import, True for export) and `save` (False when the fetch is only for a test, so stay quiet). It returns the rates to use, or `None` to leave them as they are.
+
+```python
+class FreeHourPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        plugin_system.register_hook("adjust_session_rates", self.adjust_session_rates)
+
+    def adjust_session_rates(self, rates, export, save):
+        if export:
+            return None
+        # Paid 30p for each kWh imported from 13:00 to 14:00 today
+        for minute in range(13 * 60, 14 * 60):
+            if minute in rates:
+                rates[minute] -= 30
+        return rates
+```
+
+It runs after Predbat's own sessions, so a plugin sees and can change their rates, and before `rates_import_override` and `rates_export_override`, so those still have the last word. Minutes whose rate a plugin changed count as session minutes, as Predbat's own do, so the automatic rate thresholds leave them out. The result must have the same minutes as the rates given, each with a number: anything else is logged and ignored, keeping the rates as they were. Callbacks run in the order they were registered, each given the last one's result. Tariff comparisons don't run it.
 
 ## Reacting to state changes
 
