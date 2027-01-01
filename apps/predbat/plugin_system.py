@@ -18,6 +18,7 @@ import importlib.util
 import inspect
 import os
 import queue
+import re
 import threading
 from typing import List, Callable
 
@@ -40,6 +41,11 @@ class PluginSystem:
         self.state_queue = None
         self.state_thread = None
         self.state_lock = threading.Lock()
+        # Plan explanations: reason code -> template registered with register_reason(), and each source's
+        # reasons for stretches of the plan, set with set_plan_reasons()
+        self.reason_templates = {}
+        self.plan_reasons_by_source = {}
+        self.reasons_lock = threading.Lock()
 
     def register_hook(self, hook_name: str, callback: Callable):
         """
@@ -150,6 +156,114 @@ class PluginSystem:
                     self.log(f"Error calling state watch {callback.__name__} for {entity_id}: {e}")
             finally:
                 self.state_queue.task_done()
+
+    def register_reason(self, code: str, template: str):
+        """
+        Register a reason a plugin can give for part of the plan, shown with Predbat's own reasons
+
+        The template is a plain-text sentence with {placeholder} names, filled from the params given with
+        set_plan_reasons(). Predbat's own reason codes can't be replaced; registering a code again replaces
+        the template.
+
+        Args:
+            code (str): A code for the reason, unique to the plugin, for example "car_planner_top_up"
+            template (str): The sentence, for example "Charging the car to {target_percent}% before {ready_time}."
+
+        Raises:
+            ValueError: if the code or template isn't a non-empty string, or the code is one of Predbat's own
+        """
+        from output import REASON_TEMPLATES
+
+        if not isinstance(code, str) or not code or not isinstance(template, str) or not template:
+            raise ValueError("A reason needs a code and a template, both non-empty strings")
+        if code in REASON_TEMPLATES:
+            raise ValueError(f"Reason code {code} is one of Predbat's own")
+        with self.reasons_lock:
+            self.reason_templates[code] = template
+        self.log(f"Registered plan reason: {code}")
+
+    def set_plan_reasons(self, source: str, reasons: list):
+        """
+        Replace the reasons a source gives for stretches of the plan
+
+        Each reason is a dict with start and end (timezone-aware datetimes, end after start), code (registered
+        with register_reason()) and optionally params (a dict for the template). A plan row that overlaps a
+        reason shows it with Predbat's own, and Predbat's status change notification names the reasons that
+        cover the time it is sent. An empty list clears the source's reasons. The whole list is checked before
+        any of it replaces the last one.
+
+        Args:
+            source (str): Who gives the reasons, usually the plugin's name
+            reasons (list): The reasons
+
+        Raises:
+            ValueError: if a reason is malformed or its code isn't registered
+        """
+        checked = []
+        with self.reasons_lock:
+            for reason in reasons or []:
+                if not isinstance(reason, dict):
+                    raise ValueError(f"Plan reason from {source} isn't a dict: {reason}")
+                start = reason.get("start")
+                end = reason.get("end")
+                code = reason.get("code")
+                params = reason.get("params") or {}
+                if not hasattr(start, "utcoffset") or not hasattr(end, "utcoffset") or start.utcoffset() is None or end.utcoffset() is None:
+                    raise ValueError(f"Plan reason from {source} needs timezone-aware start and end datetimes: {reason}")
+                if end <= start:
+                    raise ValueError(f"Plan reason from {source} ends before it starts: {reason}")
+                if code not in self.reason_templates:
+                    raise ValueError(f"Plan reason from {source} has an unregistered code: {code}")
+                if not isinstance(params, dict):
+                    raise ValueError(f"Plan reason from {source} has params that aren't a dict: {reason}")
+                checked.append({"start": start, "end": end, "code": code, "params": dict(params)})
+            if checked:
+                self.plan_reasons_by_source[source] = checked
+            else:
+                self.plan_reasons_by_source.pop(source, None)
+
+    def plan_reasons(self, minute_start: int, minute_end: int) -> list:
+        """
+        The plugin reasons for a stretch of the plan, as {code, params} entries like Predbat's own
+
+        Args:
+            minute_start (int): Start, in minutes after Predbat's midnight_utc
+            minute_end (int): End (exclusive), in minutes after midnight_utc
+
+        Returns:
+            list: One entry per overlapping reason, in the order the sources first gave reasons, without repeats
+        """
+        midnight_utc = self.base.midnight_utc
+        found = []
+        with self.reasons_lock:
+            for reasons in self.plan_reasons_by_source.values():
+                for reason in reasons:
+                    start = (reason["start"] - midnight_utc).total_seconds() / 60
+                    end = (reason["end"] - midnight_utc).total_seconds() / 60
+                    entry = {"code": reason["code"], "params": reason["params"]}
+                    if start < minute_end and end > minute_start and entry not in found:
+                        found.append(entry)
+        return found
+
+    def render_reasons(self, reasons: list) -> List[str]:
+        """
+        Fill in the templates of {code, params} reason entries, as the plan page does
+
+        Args:
+            reasons (list): Entries from plan_reasons()
+
+        Returns:
+            List[str]: One sentence per entry; a placeholder without a param is left as it is
+        """
+        with self.reasons_lock:
+            templates = dict(self.reason_templates)
+        sentences = []
+        for reason in reasons:
+            template = templates.get(reason["code"])
+            if template:
+                params = reason.get("params") or {}
+                sentences.append(re.sub(r"\{(\w+)\}", lambda match: str(params[match.group(1)]) if match.group(1) in params else match.group(0), template))
+        return sentences
 
     def default_plugin_dirs(self) -> List[str]:
         """
