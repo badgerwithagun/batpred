@@ -20,6 +20,7 @@ function load(path) {
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
       if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       if (specifier === '../utils/planTime') return load('../src/utils/planTime.ts')
+      if (specifier === '../utils/planReasons') return load('../src/utils/planReasons.ts')
       if (specifier === './RestartDialog') return { default: () => null }
       if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
       if (specifier === './planActionIcon') return load('../src/components/planActionIcon.tsx')

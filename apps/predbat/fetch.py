@@ -2362,6 +2362,9 @@ class Fetch:
                     self.log("Car {} on Octopus Intelligent, active plan for charge".format(car_n))
                 else:
                     self.log("Car {} on Octopus Intelligent, no active plan".format(car_n))
+            elif car_n in getattr(self, "car_plugin_slot_cars", ()):
+                # Plugins gave this car dispatches (see fetch_sensor_data_cars()), which are its plan
+                self.log("Car {} charging planned from plugin dispatches".format(car_n))
             elif not self.car_charging_plan_enable[car_n]:
                 # Nothing will start the charger from a Predbat plan, so planning one would only hold the battery for a
                 # charge that never comes. car_charging_now still holds it while the car is actually charging.
@@ -2833,9 +2836,12 @@ class Fetch:
             planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
         return planned if isinstance(planned, list) else None
 
-    def adjust_io_slots(self, entity_id_list):
+    def adjust_io_slots(self, cars):
         """
-        Pass each Octopus Intelligent car's dispatches through the plugins' adjust_io_slots hooks
+        Pass the dispatches of each car in cars through the plugins' adjust_io_slots hooks, and return the cars left
+        with any
+
+        cars is the Octopus Intelligent cars, or the cars with no dispatch sensor wired, whose dispatches start empty.
 
         Each callback is given the car's dispatches (a list in the Octopus format: start, end, charge_in_kwh, source,
         location) and the car number, and returns the list to use, or None to leave it as it is. Callbacks run in
@@ -2845,10 +2851,8 @@ class Fetch:
         """
         plugin_system = getattr(self, "plugin_system", None)
         if not plugin_system or not plugin_system.hooks.get("adjust_io_slots"):
-            return
-        for car_n in range(min(len(entity_id_list), self.num_cars)):
-            if not entity_id_list[car_n]:
-                continue
+            return []
+        for car_n in cars:
             slots = self.octopus_slots[car_n]
             adjusted = plugin_system.chain_hooks("adjust_io_slots", [dict(slot) for slot in slots], car_n=car_n)
             try:
@@ -2862,6 +2866,7 @@ class Fetch:
             if adjusted != slots:
                 self.log("Car {} dispatches adjusted by plugins from {} to {}".format(car_n, slots, adjusted))
             self.octopus_slots[car_n] = adjusted
+        return [car_n for car_n in cars if self.octopus_slots[car_n]]
 
     def fetch_sensor_data_cars(self, save=True):
         """
@@ -2888,6 +2893,9 @@ class Fetch:
                 self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
             else:
                 self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
+
+        # Set from octopus_intelligent_charging, or off for a compare or annual run; cleared below when no sensor is wired
+        intelligent_charging = self.octopus_intelligent_charging
 
         # Get octopus intelligent slot configuration - could be single value or list for multiple cars
         entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -3114,7 +3122,7 @@ class Fetch:
 
             # Plugins can add, remove or change each car's dispatches here, once Octopus's are all in and before they
             # become the car's charging slots and the cheap rates (rate_add_io_slots())
-            self.adjust_io_slots(entity_id_list)
+            self.adjust_io_slots([car_n for car_n in range(min(len(entity_id_list), self.num_cars)) if entity_id_list[car_n]])
 
             # Use octopus slots for charging - process for each car
             if self.octopus_intelligent_charging:
@@ -3142,6 +3150,21 @@ class Fetch:
         else:
             # Disable octopus charging if we don't have the slot sensor
             self.octopus_intelligent_charging = False
+
+        # A car with no dispatch sensor wired can still be given dispatches by a plugin: Octopus Direct wires none for
+        # a suspended device (Smart Control off), and a plugin planning the car's next charge adds it before turning
+        # Smart Control on. They become the car's charging slots, and its cheap rates in rate_add_io_slots(), as
+        # Octopus's would. Off with octopus_intelligent_charging
+        self.car_plugin_slot_cars = set()
+        if intelligent_charging:
+            unwired = [car_n for car_n in range(self.num_cars) if car_n >= len(entity_id_list) or not entity_id_list[car_n]]
+            for car_n in self.adjust_io_slots(unwired):
+                self.car_charging_slots[car_n] = self.load_octopus_slots(car_n, self.octopus_slots[car_n], self.octopus_intelligent_consider_full)
+                if self.car_charging_slots[car_n]:
+                    self.car_plugin_slot_cars.add(car_n)
+                    iog_slot_cars.append(car_n)
+                    self.car_charging_planned[car_n] = True
+                    self.log("Car {} has no dispatch sensor, charging planned from plugin dispatches - charging limit {}, ready time {}".format(car_n, self.car_charging_limit[car_n], self.car_charging_plan_time[car_n]))
 
         # Model-facing car charge limit (#4967). With octopus_intelligent_consider_full off (the
         # default) the prediction must trust the Octopus dispatch plan rather than modelling the car

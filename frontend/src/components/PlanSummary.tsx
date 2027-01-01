@@ -2,6 +2,7 @@ import type { Plan } from '../types/plan'
 import { formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { getActionLabel, getActionType, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
+import { getPluginReasonText } from '../utils/planReasons'
 import './PlanSummary.css'
 import { formatPlanTime } from '../utils/planTime'
 
@@ -184,7 +185,7 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
    * Each Predbat row can provide a reason code plus parameters.
    * The reason code selects a human-readable template supplied by Predbat.
    */
-  const currentReason = current.reasons[0]
+  const currentReason = current.reasons.find((entry) => !entry.plugin)
 
   // Add row-derived values to the parameters supplied by Predbat.
   const currentReasonParams = {
@@ -196,10 +197,13 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
   }
 
   // Full reason is shown in the information tooltip.
-  const currentExplanation =
+  const predbatExplanation =
     currentReason && reasonTemplates[currentReason.code]
       ? formatReason(reasonTemplates[currentReason.code], currentReasonParams)
       : undefined
+
+  // Plugins' reasons for now follow Predbat's
+  const currentExplanation = [predbatExplanation, getPluginReasonText(plan, [current])].filter(Boolean).join(' ') || undefined
 
   /**
    * -------------------------------------------------------------

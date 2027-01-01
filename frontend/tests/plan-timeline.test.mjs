@@ -11,6 +11,7 @@ const currencySource = readFileSync(new URL('../src/utils/currency.ts', import.m
 const planSource = readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
 const planTimeSource = readFileSync(new URL('../src/utils/planTime.ts', import.meta.url), 'utf8')
 const iconSource = readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
+const planReasonsSource = readFileSync(new URL('../src/utils/planReasons.ts', import.meta.url), 'utf8')
 
 const currencyModule = runTs(currencySource)
 
@@ -20,12 +21,15 @@ const planTimeModule = runTs(planTimeSource)
 
 const iconModule = runTs(iconSource, { require })
 
+const planReasonsModule = runTs(planReasonsSource)
+
 const loaded = runTs(source.replace(/function (buildTimelineEvents|buildSocPoints|inferSlotDuration)\(/g, 'export function $1('), {
   require(specifier) {
     if (specifier.endsWith('.css')) return {}
     if (specifier.endsWith('/utils/currency')) return currencyModule
     if (specifier.endsWith('/utils/plan')) return planModule
     if (specifier.endsWith('/utils/planTime')) return planTimeModule
+    if (specifier.endsWith('/utils/planReasons')) return planReasonsModule
     if (specifier === './planActionIcon') return iconModule
     return require(specifier)
   }
@@ -136,6 +140,33 @@ test('timeline splits a continuous charge action around a Power Up session', () 
   assert.equal(events[1].rateEventType, 'octopus_power_up')
   assert.equal(events[1].start.toISOString(), '2026-10-11T10:00:00.000Z')
   assert.equal(events[1].end.toISOString(), '2026-10-11T11:00:00.000Z')
+})
+
+test('timeline explanations add each plugin reason once, after the Predbat reason', () => {
+  const row = (time, reasons) => ({
+    time,
+    state: 'Chrg',
+    state_target: 80,
+    soc_percent: 50,
+    import_rate: 7,
+    export_rate: 12,
+    car_charging: 0,
+    carbon_change: 0,
+    reasons
+  })
+  const car = { code: 'car_top_up', params: { end: '21:00' }, plugin: true }
+
+  const events = loaded.buildTimelineEvents({
+    rows: [
+      row('2026-10-11T20:00:00+01:00', [{ code: 'charge_low_rate', params: {} }, car]),
+      row('2026-10-11T20:30:00+01:00', [{ code: 'charge_low_rate', params: {} }, car])
+    ],
+    currency_symbols: ['£', 'p'],
+    reason_templates: { charge_low_rate: 'Charging at {import_rate}p.', car_top_up: 'Car charges to {end}.' }
+  }, 30 * 60 * 1000)
+
+  assert.equal(events.length, 1)
+  assert.equal(events[0].explanation, 'Charging at 7.00p. Car charges to 21:00.')
 })
 
 test('timeline events total solar generation across their plan slots', () => {

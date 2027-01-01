@@ -1,6 +1,8 @@
 export type PlanReason = {
   code: string
   params: Record<string, unknown>
+  // Given by a plugin (plugin_system.set_plan_reasons()), after Predbat's own reasons
+  plugin?: boolean
 }
 
 export type PlanRow = {

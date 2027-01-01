@@ -125,6 +125,9 @@ def _test_plan_rows(my_predbat):
     if row is None or _codes(row)[-1:] != [CODE]:
         print("ERROR: the plugin's reason should follow Predbat's own in its slot, got {}".format(row and _codes(row)))
         failed = True
+    elif not row["reasons"][-1].get("plugin") or any(reason.get("plugin") for reason in row["reasons"][:-1]):
+        print("ERROR: only the plugin's reason should be marked plugin, got {}".format(row["reasons"]))
+        failed = True
     elif "&#129513;" not in row["state_html"] or "topping the car up to 60%" not in _render(row, templates):
         print("ERROR: the slot should be flagged and explained, got {} / {}".format(row["state_html"], _render(row, templates)))
         failed = True

@@ -58,7 +58,7 @@ A method with a hook's name that is not registered this way is never called. The
 
 - `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
 - `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
-- `adjust_io_slots` - each update cycle, for each Octopus Intelligent car, once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
+- `adjust_io_slots` - each update cycle, for each Octopus Intelligent car (and each car with no dispatch sensor), once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
 - `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
 
@@ -86,6 +86,8 @@ class ExpectedDispatchPlugin:
 ```
 
 The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
+
+The callbacks are also called for a car with no dispatch sensor, with an empty list. Octopus Direct wires no sensor for a device Octopus reports as suspended (Smart Control off), so a plugin that plans the car's next charge can add it before turning Smart Control on. The dispatches it returns become the car's charging slots and cheap rates in the same way, and the car isn't planned by Predbat's own car planner, even with `car_charging_plan_enable` off. With `octopus_intelligent_charging` off they aren't called for such a car.
 
 ## Reacting to state changes
 
@@ -156,7 +158,7 @@ class CarPlannerPlugin:
 
 Each reason has `start` and `end` (timezone-aware datetimes), a registered `code` and optional `params` for the template. Each call replaces everything that source gave before, and an empty list clears it. A list with a malformed reason raises `ValueError` and leaves the last list in place.
 
-- The plan page adds the reason to every slot it overlaps, after Predbat's own reasons, in the text shown when you hover over the state. The state cell gets a &#129513; mark, in the web plan and the Home Assistant plan card.
+- The plan page adds the reason to every slot it overlaps, after Predbat's own reasons, in the text shown when you hover over the state. The state cell gets a &#129513; mark, in the web plan and the Home Assistant plan card. In the plan table the slot gets a puzzle piece icon whose title is the reason, and the reason follows Predbat's in the action tooltip, the timeline explanation and the summary for now. In the plan data (`raw` of `predbat.plan_html`) a plugin's reasons come last in each row's `reasons`, marked `"plugin": true`.
 - When Predbat's status changes and status notifications are on, the notification adds the reasons that cover that moment, for example `Predbat status change to: Charging (Car planner: charging the car to 60% to refill the house battery.)`.
 - For a notification of its own, a plugin can call `self.base.call_notify(message)`.
 

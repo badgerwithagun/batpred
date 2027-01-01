@@ -609,7 +609,7 @@ def _test_adjust_io_slots(my_predbat):
 
         my_predbat.plugin_system = None
         my_predbat.octopus_slots = [[dict(official)]]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if my_predbat.octopus_slots != [[official]]:
             print("ERROR: with no plugin system the dispatches should be unchanged, got {}".format(my_predbat.octopus_slots))
             failed = True
@@ -624,7 +624,7 @@ def _test_adjust_io_slots(my_predbat):
 
         plugin_system.register_hook("adjust_io_slots", add_window)
         my_predbat.plugin_system = plugin_system
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if received != [(0, [official])]:
             print("ERROR: the plugin should be given car 0's dispatches, got {}".format(received))
             failed = True
@@ -633,19 +633,18 @@ def _test_adjust_io_slots(my_predbat):
             failed = True
 
         my_predbat.octopus_slots = [[dict(official)]]
-        my_predbat.adjust_io_slots([None])
-        if my_predbat.octopus_slots != [[official]]:
-            print("ERROR: a car with no dispatch sensor should be left alone, got {}".format(my_predbat.octopus_slots))
+        if my_predbat.adjust_io_slots([]) != [] or my_predbat.octopus_slots != [[official]]:
+            print("ERROR: a car not asked for should be left alone, got {}".format(my_predbat.octopus_slots))
             failed = True
 
         plugin_system.hooks["adjust_io_slots"] = [lambda slots, car_n=None: [{"start": "not a time", "end": "later"}]]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if my_predbat.octopus_slots != [[official]]:
             print("ERROR: an undecodable result should be ignored, got {}".format(my_predbat.octopus_slots))
             failed = True
 
         plugin_system.hooks["adjust_io_slots"] = [add_window]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         my_predbat.forecast_minutes = 2 * 24 * 60
         my_predbat.args["octopus_slot_low_rate"] = True
         my_predbat.args["octopus_slot_max"] = 48
@@ -664,6 +663,71 @@ def _test_adjust_io_slots(my_predbat):
                 my_predbat.args.pop(name, None)
             else:
                 my_predbat.args[name] = value
+    return failed
+
+
+def _test_adjust_io_slots_unwired(my_predbat):
+    """A car with no dispatch sensor gets a plugin's dispatches as its charging slots and cheap rate, unless off."""
+    if my_predbat is None:
+        return False
+    import copy
+
+    from tests.test_car_charging_now import STATE_FIELDS, _car
+
+    fields = STATE_FIELDS + ("plugin_system", "car_plugin_slot_cars", "car_charging_plan_enable", "car_planned_by_predbat")
+    saved = {name: copy.deepcopy(getattr(my_predbat, name, None)) for name in fields}
+    saved_slot = my_predbat.args.pop("octopus_intelligent_slot", None)
+    failed = False
+    try:
+        added = _dispatch(my_predbat, 17 * 60, 18 * 60)
+        received = []
+
+        def add_window(slots, car_n=None):
+            """Records what it was given and adds a dispatch."""
+            received.append((car_n, list(slots)))
+            return slots + [dict(added)]
+
+        def prepare(intelligent_charging):
+            _car(my_predbat, False)
+            my_predbat.minutes_now = 12 * 60
+            my_predbat.octopus_intelligent_charging = intelligent_charging
+            my_predbat.octopus_slots = [[]]
+            my_predbat.car_charging_manual_soc = [False]
+            my_predbat.car_charging_battery_size = [100.0]
+            my_predbat.car_charging_plan_enable = [False]
+            my_predbat.dispatch_timeline_pending = []
+            plugin_system = PluginSystem(my_predbat)
+            plugin_system.register_hook("adjust_io_slots", add_window)
+            my_predbat.plugin_system = plugin_system
+
+        prepare(True)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        if received != [(0, [])]:
+            print("ERROR: the plugin should be given the unwired car's empty dispatches, got {}".format(received))
+            failed = True
+        if my_predbat.octopus_slots != [[added]]:
+            print("ERROR: the unwired car should keep the plugin's dispatch, got {}".format(my_predbat.octopus_slots))
+            failed = True
+        slots = my_predbat.car_charging_slots[0]
+        if not slots or slots[0]["start"] != 17 * 60 or my_predbat.car_plugin_slot_cars != {0} or not my_predbat.car_charging_planned[0]:
+            print("ERROR: the plugin's dispatch should be the car's charging slot, got {} {}".format(slots, my_predbat.car_plugin_slot_cars))
+            failed = True
+        my_predbat.fetch_sensor_data_car_planning()
+        if my_predbat.car_charging_slots[0] != slots or 0 in my_predbat.car_planned_by_predbat:
+            print("ERROR: car planning should keep the plugin's slot for a car with car_charging_plan_enable off, got {}".format(my_predbat.car_charging_slots[0]))
+            failed = True
+
+        received.clear()
+        prepare(False)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        if received or my_predbat.octopus_slots != [[]] or my_predbat.car_charging_slots != [[]] or my_predbat.car_plugin_slot_cars:
+            print("ERROR: with octopus_intelligent_charging off the plugin shouldn't be asked, got {} {}".format(received, my_predbat.octopus_slots))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if saved_slot is not None:
+            my_predbat.args["octopus_intelligent_slot"] = saved_slot
     return failed
 
 
@@ -820,6 +884,7 @@ _SUBTESTS = [
     ("chain_hooks", _test_chain_hooks),
     ("watch_state", _test_watch_state),
     ("adjust_io_slots", _test_adjust_io_slots),
+    ("adjust_io_slots_unwired", _test_adjust_io_slots_unwired),
     ("discover_strategies", _test_discover_strategies),
     ("discover_log_lines", _test_discover_log_lines),
     ("discover_broken_plugin", _test_discover_broken_plugin),
