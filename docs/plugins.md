@@ -106,6 +106,35 @@ class CarHoldPlugin:
 
 Only changes of the state itself are passed. An attribute that changes on its own, with the same state, is not. Predbat's own copy of the entity is updated before the callback is queued, so `self.base.get_state_wrapper()` gives the new state or a later one. Callbacks run one at a time, in the order the changes arrived, on a thread of their own, so they can call services without holding up Predbat's connection to Home Assistant. They can run while an update cycle is running. A callback that raises is logged, and the next change still reaches it. If callbacks fall more than 1000 changes behind, new changes are logged and dropped.
 
+## Explaining changes to the plan
+
+A plugin that changes what Predbat plans around, such as the dispatches, the rates or the battery mode, should say why, so the plan and the notifications don't leave people guessing. Register each reason once with `plugin_system.register_reason(code, template)`. The template is a plain-text sentence with `{placeholder}` names. Then, whenever the plugin changes something, give the stretches of the plan it affects with `plugin_system.set_plan_reasons(source, reasons)`:
+
+```python
+class CarPlannerPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        self.plugin_system = plugin_system
+        plugin_system.register_reason("car_planner_top_up", "Car planner: charging the car to {target_percent}% to refill the house battery.")
+        plugin_system.register_hook("adjust_io_slots", self.adjust_io_slots)
+
+    def adjust_io_slots(self, slots, car_n):
+        start = self.base.midnight_utc.replace(hour=17)
+        end = self.base.midnight_utc.replace(hour=18)
+        self.plugin_system.set_plan_reasons("car_planner", [{"start": start, "end": end, "code": "car_planner_top_up", "params": {"target_percent": 60}}])
+        return slots + [{"start": start.isoformat(), "end": end.isoformat(), "charge_in_kwh": 4.0, "source": "smart-charge", "location": "AT_HOME"}]
+```
+
+Each reason has `start` and `end` (timezone-aware datetimes), a registered `code` and optional `params` for the template. Each call replaces everything that source gave before, and an empty list clears it. A list with a malformed reason raises `ValueError` and leaves the last list in place.
+
+- The plan page adds the reason to every slot it overlaps, after Predbat's own reasons, in the text shown when you hover over the state. The state cell gets a &#129513; mark, in the web plan and the Home Assistant plan card.
+- When Predbat's status changes and status notifications are on, the notification adds the reasons that cover that moment, for example `Predbat status change to: Charging (Car planner: charging the car to 60% to refill the house battery.)`.
+- For a notification of its own, a plugin can call `self.base.call_notify(message)`.
+
+Predbat's own reason codes can't be replaced. Set the reasons in the same hook that makes the change, so they match the plan the cycle publishes.
+
 ## Plugin pages and navigation
 
 Plugins can add one or more pages to the **Plugins** dropdown in Predbat's web navigation.
