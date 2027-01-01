@@ -89,6 +89,8 @@ The list a callback returns goes on everywhere Octopus's own dispatches go: the 
 
 The callbacks are also called for a car with no dispatch sensor, with an empty list. Octopus Direct wires no sensor for a device Octopus reports as suspended (Smart Control off), so a plugin that plans the car's next charge can add it before turning Smart Control on. The dispatches it returns become the car's charging slots and cheap rates in the same way, and the car isn't planned by Predbat's own car planner, even with `car_charging_plan_enable` off. With `octopus_intelligent_charging` off they aren't called for such a car.
 
+A dispatch a callback adds can carry `"trusted": True`. With `octopus_intelligent_trust_slots` off, Predbat doesn't believe a car's dispatches, or give them the cheap rate, until the car is seen charging in one. A trusted dispatch still to end makes the car trusted from the start, as the switch being on would, because the plugin starts that charge itself. The check is per car, so the car's other dispatches are trusted with it. A car that stays idle in a dispatch past the grace time is still cancelled.
+
 ## Reacting to state changes
 
 A plugin can have a function called whenever the state of a Home Assistant entity changes, without waiting for the next update cycle. Call `plugin_system.watch_state(entity_ids, callback)` with an entity ID or a list of them, usually from `register_hooks`. The callback is called as `callback(entity_id, old_state, new_state)` with Home Assistant's state objects (`old_state` can be `None`).

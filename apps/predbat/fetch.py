@@ -1869,6 +1869,7 @@ class Fetch:
         self.high_export_rates = []
         self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(self.num_cars)]
+        self.octopus_slots_trusted = {}
         # The clock has advanced even if a missing load source aborts this fetch before the car slots.
         self.octopus_slots_planned = {}
         self.cost_today_sofar = 0
@@ -2843,6 +2844,9 @@ class Fetch:
 
         cars is the Octopus Intelligent cars, or the cars with no dispatch sensor wired, whose dispatches start empty.
 
+        A plugin marks a dispatch it adds "trusted": True to have it trusted before the car is seen charging in it,
+        whatever octopus_intelligent_trust_slots says (see dynamic_load_car_trusted_by_default()).
+
         Each callback is given the car's dispatches (a list in the Octopus format: start, end, charge_in_kwh, source,
         location) and the car number, and returns the list to use, or None to leave it as it is. Callbacks run in
         the order they were registered, each on the last one's result. A result that isn't a list of dispatches
@@ -2866,6 +2870,14 @@ class Fetch:
             if adjusted != slots:
                 self.log("Car {} dispatches adjusted by plugins from {} to {}".format(car_n, slots, adjusted))
             self.octopus_slots[car_n] = adjusted
+            # A plugin can mark a dispatch "trusted": True, so it is trusted before the car is seen charging in it,
+            # as with octopus_intelligent_trust_slots on (see dynamic_load_car_trusted_by_default())
+            trusted = []
+            for slot in adjusted:
+                if slot.get("trusted") is True:
+                    start_minutes, end_minutes = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)[:2]
+                    trusted.append((start_minutes, end_minutes))
+            self.octopus_slots_trusted[car_n] = trusted
         return [car_n for car_n in cars if self.octopus_slots[car_n]]
 
     def fetch_sensor_data_cars(self, save=True):
