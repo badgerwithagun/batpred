@@ -6,7 +6,7 @@ Hooks run on Predbat's own update thread (or, for `on_web_start`, while the web 
 
 ## Writing a plugin
 
-A plugin is a Python file whose name ends in `_plugin.py`. At start-up Predbat looks for these files in three places:
+A plugin is a Python file whose name ends in `_plugin.py`. Predbat loads them in file name order within each place, so a prefix such as `10_` sets the order their hooks run in. At start-up Predbat looks for these files in three places:
 
 - the directory that holds Predbat's own `.py` files
 - a `plugins` directory inside it
@@ -85,7 +85,7 @@ class ExpectedDispatchPlugin:
         return slots + [{"start": start.isoformat(), "end": end.isoformat(), "charge_in_kwh": 4.0, "source": "smart-charge", "location": "AT_HOME"}]
 ```
 
-The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
+The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. Plugins load in file name order, so a plugin that reads what another adds can be named to sort after it (for example `10_car_plugin.py` and `20_rates_plugin.py`). A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
 
 The callbacks are also called for a car with no dispatch sensor, with an empty list. Octopus Direct wires no sensor for a device Octopus reports as suspended (Smart Control off), so a plugin that plans the car's next charge can add it before turning Smart Control on. The dispatches it returns become the car's charging slots and cheap rates in the same way, and the car isn't planned by Predbat's own car planner, even with `car_charging_plan_enable` off. With `octopus_intelligent_charging` off they aren't called for such a car.
 

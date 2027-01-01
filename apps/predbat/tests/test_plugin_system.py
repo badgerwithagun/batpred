@@ -330,6 +330,41 @@ def _test_discover_strategies(my_predbat):
     return False
 
 
+ORDER_PLUGIN = """
+class OrderPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        plugin_system.register_hook("adjust_io_slots", lambda slots, car_n=None: slots + [__name__])
+"""
+
+
+def _test_discover_order(my_predbat):
+    """discover_plugins loads plugins by file name, whatever order the directory lists them in, so chained hooks run in that order."""
+    from unittest import mock
+
+    import plugin_system as plugin_system_module
+
+    base = _FakeBase()
+    ps = PluginSystem(base)
+    names = ["20_reads_plugin.py", "notes.py", "10_adds_plugin.py", "15_middle_plugin.py"]
+    with _persistent_plugin_dir("discover_order") as plugin_dir:
+        for name in names:
+            _write(plugin_dir, name, ORDER_PLUGIN)
+        with mock.patch.object(plugin_system_module.os, "listdir", return_value=list(names)):
+            ps.discover_plugins([plugin_dir])
+    errors = []
+    if list(ps.plugins) != ["10_adds_plugin", "15_middle_plugin", "20_reads_plugin"]:
+        errors.append("plugins should load in file name order, got {}".format(list(ps.plugins)))
+    result = ps.chain_hooks("adjust_io_slots", [], car_n=0)
+    if result != ["10_adds_plugin", "15_middle_plugin", "20_reads_plugin"]:
+        errors.append("chained hooks should run in file name order, got {}".format(result))
+    for error in errors:
+        print("ERROR: {}".format(error))
+    return bool(errors)
+
+
 def _test_discover_log_lines(my_predbat):
     """The discovery scan logs each directory it scans and the plugins it loaded."""
     base = _FakeBase()
@@ -903,6 +938,7 @@ _SUBTESTS = [
     ("call_hooks", _test_call_hooks),
     ("chain_hooks", _test_chain_hooks),
     ("watch_state", _test_watch_state),
+    ("discover_order", _test_discover_order),
     ("adjust_io_slots", _test_adjust_io_slots),
     ("adjust_io_slots_unwired", _test_adjust_io_slots_unwired),
     ("discover_strategies", _test_discover_strategies),
