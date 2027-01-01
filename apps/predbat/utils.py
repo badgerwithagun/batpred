@@ -3277,6 +3277,27 @@ def find_battery_temperature_cap(battery_temperature, battery_temperature_curve,
     return min(battery_temperature_rate_cap, max_rate)
 
 
+CHARGE_RATE_MODES = ("full", "low_power")
+
+
+def charge_low_power_at(minute, low_power_default, charge_rate_periods):
+    """
+    Whether low power charging applies at a minute, once plugin charge rate periods are taken into account
+
+    charge_rate_periods is a sequence of (start_minute, end_minute, rate) in minutes after midnight_utc, with
+    rate "full" or "low_power" (plugin_system.set_charge_rate). A "full" period at the minute wins over a
+    "low_power" one, since full rate can only help reach the target. With no period at the minute, the
+    set_charge_low_power setting (low_power_default) applies.
+    """
+    low_power = None
+    for start_minute, end_minute, rate in charge_rate_periods:
+        if start_minute <= minute < end_minute:
+            if rate == "full":
+                return False
+            low_power = True
+    return low_power_default if low_power is None else low_power
+
+
 def find_charge_rate(
     minutes_now,
     soc,

@@ -106,6 +106,33 @@ class CarHoldPlugin:
 
 Only changes of the state itself are passed. An attribute that changes on its own, with the same state, is not. Predbat's own copy of the entity is updated before the callback is queued, so `self.base.get_state_wrapper()` gives the new state or a later one. Callbacks run one at a time, in the order the changes arrived, on a thread of their own, so they can call services without holding up Predbat's connection to Home Assistant. They can run while an update cycle is running. A callback that raises is logged, and the next change still reaches it. If callbacks fall more than 1000 changes behind, new changes are logged and dropped.
 
+## Setting the charge rate
+
+A plugin can set how fast the battery charges in a charge window, for stretches of time, without changing the `set_charge_low_power` setting for the rest of the plan. Call `plugin_system.set_charge_rate(source, periods)`. Each period has `start` and `end` (timezone-aware datetimes) and `rate`:
+
+- `"full"` charges at the full rate, even with low power charging on.
+- `"low_power"` charges at the lowest rate that still reaches the target by the end of the window, even with low power charging off.
+
+Outside the periods, the setting applies. Where periods from different sources overlap, `"full"` wins, since it can only help reach the target. Each call replaces everything that source set before, and an empty list clears it. A list with a malformed period raises `ValueError` and leaves the last list in place. A rate in kW isn't supported and raises `ValueError`: Predbat picks its plan assuming the full rate, so a lower fixed rate could miss the target.
+
+```python
+class SlotChargePlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        self.plugin_system = plugin_system
+        plugin_system.register_hook("adjust_io_slots", self.adjust_io_slots)
+
+    def adjust_io_slots(self, slots, car_n):
+        # Charge at the full rate through each daytime dispatch, even with low power charging on
+        periods = [{"start": str2time(slot["start"]), "end": str2time(slot["end"]), "rate": "full"} for slot in slots]
+        self.plugin_system.set_charge_rate("slot_charge", periods)
+        return None
+```
+
+The plan, the charge rate shown on the plan page and the rate sent to the inverter all follow the periods. The rate only changes how fast a charge window charges: it doesn't make Predbat charge. Set the periods in a hook that runs before the plan is calculated, such as `adjust_io_slots`, so the plan uses them in the same cycle. Give a reason for them too (see below), so the plan page says why.
+
 ## Explaining changes to the plan
 
 A plugin that changes what Predbat plans around, such as the dispatches, the rates or the battery mode, should say why, so the plan and the notifications don't leave people guessing. Register each reason once with `plugin_system.register_reason(code, template)`. The template is a plain-text sentence with `{placeholder}` names. Then, whenever the plugin changes something, give the stretches of the plan it affects with `plugin_system.set_plan_reasons(source, reasons)`:
