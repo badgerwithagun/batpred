@@ -736,9 +736,14 @@ class Plan:
         before the car has been seen either way inside one.
 
         Trusted unless octopus_intelligent_trust_slots is Off, which reverses that for an Octopus
-        Intelligent car: its slots are assumed not to happen until the car is seen charging in one.
+        Intelligent car: its slots are assumed not to happen until the car is seen charging in one. A car with a
+        dispatch still to end that a plugin marked trusted (adjust_io_slots()) is trusted all the same: the plugin
+        starts that charge itself. The decision is per car, so its other dispatches are trusted with it.
         """
-        return self.octopus_intelligent_trust_slots or not self.dynamic_load_car_is_octopus(car_n)
+        if self.octopus_intelligent_trust_slots or not self.dynamic_load_car_is_octopus(car_n):
+            return True
+        trusted = getattr(self, "octopus_slots_trusted", {}).get(car_n, [])
+        return any(end_minutes > self.minutes_now for _start_minutes, end_minutes in trusted)
 
     def dynamic_load_car_active(self, car_n):
         """

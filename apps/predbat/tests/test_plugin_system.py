@@ -674,7 +674,7 @@ def _test_adjust_io_slots_unwired(my_predbat):
 
     from tests.test_car_charging_now import STATE_FIELDS, _car
 
-    fields = STATE_FIELDS + ("plugin_system", "car_plugin_slot_cars", "car_charging_plan_enable", "car_planned_by_predbat")
+    fields = STATE_FIELDS + ("plugin_system", "car_plugin_slot_cars", "car_charging_plan_enable", "car_planned_by_predbat", "octopus_slots_trusted", "octopus_intelligent_trust_slots")
     saved = {name: copy.deepcopy(getattr(my_predbat, name, None)) for name in fields}
     saved_slot = my_predbat.args.pop("octopus_intelligent_slot", None)
     failed = False
@@ -716,6 +716,26 @@ def _test_adjust_io_slots_unwired(my_predbat):
         if my_predbat.car_charging_slots[0] != slots or 0 in my_predbat.car_planned_by_predbat:
             print("ERROR: car planning should keep the plugin's slot for a car with car_charging_plan_enable off, got {}".format(my_predbat.car_charging_slots[0]))
             failed = True
+
+        # With octopus_intelligent_trust_slots off the dispatch isn't trusted before the car charges in it, unless marked
+        my_predbat.octopus_intelligent_trust_slots = False
+        my_predbat.octopus_slots_trusted = {}
+        if my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: an unmarked plugin dispatch shouldn't be trusted with octopus_intelligent_trust_slots off")
+            failed = True
+        added["trusted"] = True
+        prepare(True)
+        my_predbat.octopus_slots_trusted = {}
+        my_predbat.fetch_sensor_data_cars(save=False)
+        my_predbat.octopus_intelligent_trust_slots = False
+        if my_predbat.octopus_slots_trusted.get(0) != [(17 * 60, 18 * 60)] or not my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: a dispatch the plugin marked trusted should be trusted, got {}".format(my_predbat.octopus_slots_trusted))
+            failed = True
+        my_predbat.minutes_now = 18 * 60
+        if my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: a trusted dispatch that has ended shouldn't keep the car trusted")
+            failed = True
+        del added["trusted"]
 
         received.clear()
         prepare(False)
