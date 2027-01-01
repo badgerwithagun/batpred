@@ -43,7 +43,7 @@ from tests.test_prediction_batch import run_prediction_batch_tests
 from tests.test_kernel_static_cache import run_kernel_static_cache_tests
 from tests.test_prediction_release_caches import run_prediction_release_caches_tests
 from tests.test_execute import run_execute_tests
-from tests.test_inverter_rate_no_entity import run_inverter_rate_no_entity_tests, run_inverter_rate_no_entity_execute_tests, run_inverter_rate_no_entity_execute_10kw_tests
+from tests.test_inverter_rate_no_entity import run_inverter_rate_no_entity_tests, run_inverter_rate_no_entity_execute_tests, run_inverter_rate_no_entity_execute_full_rate_tests, run_inverter_rate_no_entity_execute_10kw_tests
 from tests.test_solis_rc_template import run_solis_rc_template_tests
 from tests.test_execute_multi_inverter_status import test_multi_inverter_status
 from tests.test_load_car_energy import test_load_car_energy_warns_when_configured_entity_has_no_data
@@ -419,6 +419,7 @@ from tests.test_get_arg_combine_units import test_get_arg_combine_units
 from tests.test_plan_json_rate_adjust import run_test_plan_json_rate_adjust
 from tests.test_plan_why_reason import run_test_plan_why_reason
 from tests.test_plugin_plan_reasons import run_test_plugin_plan_reasons
+from tests.test_plugin_charge_rate import run_test_plugin_charge_rate
 from tests.test_plan_scenarios import run_test_plan_scenarios
 from tests.test_plan_scenario_summary import run_test_plan_scenario_summary
 from tests.test_rate_replicate_missing_slots import test_rate_replicate
@@ -792,6 +793,7 @@ def main():
         ("inverter", run_inverter_tests, "Inverter tests", False),
         ("inverter_rate_no_entity", run_inverter_rate_no_entity_tests, "Rate read-back for an inverter with no rate entity, sent as {power} (#3311)", False),
         ("inverter_rate_no_entity_execute", run_inverter_rate_no_entity_execute_tests, "execute_plan() sends this cycle's rate as {power} to a script-driven inverter (#3311, #5252)", False),
+        ("inverter_rate_no_entity_execute_full_rate", run_inverter_rate_no_entity_execute_full_rate_tests, "As inverter_rate_no_entity_execute with a plugin full rate period: the maximum is sent despite low power", False),
         ("inverter_rate_no_entity_execute_10kw", run_inverter_rate_no_entity_execute_10kw_tests, "As inverter_rate_no_entity_execute at 10kW: a low power charge after an export is not held at 0", False),
         ("solis_rc_template", run_solis_rc_template_tests, "solis_local template: holds put the RC select on force discharge at 0W (#6772)", False),
         ("execute", run_execute_tests, "Execute tests", False),
@@ -1172,6 +1174,7 @@ def main():
         ("control_failures_dashboard", test_control_failures_dashboard_renders_section, "Metrics dashboard control_failures section render tests", False),
         ("plan_json_rate_adjust", run_test_plan_json_rate_adjust, "Plan JSON rate adjust type field tests", False),
         ("plan_why_reason", run_test_plan_why_reason, "Plan JSON per-slot 'why' reason text tests", False),
+        ("plugin_charge_rate", run_test_plugin_charge_rate, "Plugin charge rate periods: checks, the plan's charge rate and the prediction", False),
         ("plugin_plan_reasons", run_test_plugin_plan_reasons, "Reasons plugins give for the plan: checks, plan rows and the status notification", False),
         ("plan_scenarios", run_test_plan_scenarios, "Plan table PV10/PV90 scenario values and tooltips (#5871)", False),
         ("plan_scenario_summary", run_test_plan_scenario_summary, "Plan scenario_summary_state export-limit tuple regression test", False),

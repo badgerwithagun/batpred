@@ -42,6 +42,7 @@ from const import (
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
+    charge_low_power_at,
     local_day_end_minute,
     start_of_local_day,
     dp0,
@@ -1374,8 +1375,9 @@ class Output:
         """
         window = self.charge_window_best[charge_window_n]
         soc = self.predict_soc_best.get(minute_relative_start, self.soc_kw)
+        low_power = charge_low_power_at(minute_start, self.set_charge_low_power, self.plugin_charge_rate_periods())
         pv_window_kwh = 0.0
-        if self.set_charge_low_power:
+        if low_power:
             window_end_rel = min(window["end"] - self.minutes_now, self.forecast_minutes)
             pv_window_kwh = sum(pv_forecast_minute_step.get(m, 0.0) for m in range(minute_relative_start, window_end_rel, PREDICT_STEP))
         _, charge_rate_now_curve = find_charge_rate(
@@ -1386,7 +1388,7 @@ class Output:
             self.battery_rate_max_charge,
             self.soc_max,
             rate_grid_curve(self.rate_grids()[0], self.battery_temperature, rated=self.battery_rate_max_charge),
-            self.set_charge_low_power,
+            low_power,
             self.charge_low_power_margin,
             self.battery_rate_min,
             self.battery_rate_max_scaling,

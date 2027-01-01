@@ -48,6 +48,7 @@ from const import (
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import charge_low_power_at
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -984,7 +985,8 @@ class Execute:
 
                         # How much PV is still forecast before this charge window closes?
                         pv_window_kwh = 0.0
-                        if self.set_charge_low_power:
+                        low_power = charge_low_power_at(self.minutes_now, self.set_charge_low_power, self.plugin_charge_rate_periods())
+                        if low_power:
                             for pv_minute in range(self.minutes_now, window["end"]):
                                 pv_window_kwh += self.pv_forecast_minute.get(pv_minute, 0.0)
 
@@ -996,7 +998,7 @@ class Execute:
                             inverter.battery_rate_max_charge,
                             inverter.soc_max,
                             rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge),
-                            self.set_charge_low_power,
+                            low_power,
                             self.charge_low_power_margin,
                             self.battery_rate_min,
                             self.battery_rate_max_scaling,
@@ -1771,6 +1773,11 @@ class Execute:
         if not self.set_reserve_enable:
             target = max(target, calc_percent_limit(max(self.reserve, self.best_soc_min), self.soc_max))
         return target
+
+    def plugin_charge_rate_periods(self):
+        """The charge rate periods plugins set with plugin_system.set_charge_rate(), in minutes after midnight_utc."""
+        plugin_system = getattr(self, "plugin_system", None)
+        return plugin_system.charge_rate_periods() if plugin_system else ()
 
     def is_freeze_charge(self, charge_limit_kwh):
         """

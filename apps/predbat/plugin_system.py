@@ -46,6 +46,8 @@ class PluginSystem:
         self.reason_templates = {}
         self.plan_reasons_by_source = {}
         self.reasons_lock = threading.Lock()
+        # Each source's charge rate periods, set with set_charge_rate()
+        self.charge_rates_by_source = {}
 
     def register_hook(self, hook_name: str, callback: Callable):
         """
@@ -221,6 +223,59 @@ class PluginSystem:
                 self.plan_reasons_by_source[source] = checked
             else:
                 self.plan_reasons_by_source.pop(source, None)
+
+    def set_charge_rate(self, source: str, periods: list):
+        """
+        Replace the periods in which a source sets how fast the battery charges in a charge window
+
+        Each period is a dict with start and end (timezone-aware datetimes, end after start) and rate: "full"
+        charges at the full rate even with low power charging on, "low_power" charges at the lowest rate that
+        still reaches the target by the end of the window, even with low power charging off. Outside the
+        periods, the set_charge_low_power setting applies. Where periods from different sources overlap,
+        "full" wins. Predbat's plan, the charge rates on the plan page and the rate sent to the inverter all
+        follow the periods. The rate only changes how fast a charge window charges: it doesn't make Predbat
+        charge. An empty list clears the source's periods. The whole list is checked before any of it
+        replaces the last one.
+
+        Args:
+            source (str): Who sets the periods, usually the plugin's name
+            periods (list): The periods
+
+        Raises:
+            ValueError: if a period is malformed or its rate isn't "full" or "low_power"
+        """
+        from utils import CHARGE_RATE_MODES
+
+        checked = []
+        for period in periods or []:
+            if not isinstance(period, dict):
+                raise ValueError(f"Charge rate period from {source} isn't a dict: {period}")
+            start = period.get("start")
+            end = period.get("end")
+            rate = period.get("rate")
+            if not hasattr(start, "utcoffset") or not hasattr(end, "utcoffset") or start.utcoffset() is None or end.utcoffset() is None:
+                raise ValueError(f"Charge rate period from {source} needs timezone-aware start and end datetimes: {period}")
+            if end <= start:
+                raise ValueError(f"Charge rate period from {source} ends before it starts: {period}")
+            if rate not in CHARGE_RATE_MODES:
+                raise ValueError(f"Charge rate period from {source} has rate {rate!r}: only {', '.join(CHARGE_RATE_MODES)} are supported")
+            checked.append((start, end, rate))
+        with self.reasons_lock:
+            if checked:
+                self.charge_rates_by_source[source] = checked
+            else:
+                self.charge_rates_by_source.pop(source, None)
+
+    def charge_rate_periods(self) -> tuple:
+        """
+        Every source's charge rate periods, in minutes after Predbat's midnight_utc
+
+        Returns:
+            tuple: (start_minute, end_minute, rate) for each period, for utils.charge_low_power_at()
+        """
+        midnight_utc = self.base.midnight_utc
+        with self.reasons_lock:
+            return tuple(((start - midnight_utc).total_seconds() / 60, (end - midnight_utc).total_seconds() / 60, rate) for periods in self.charge_rates_by_source.values() for start, end, rate in periods)
 
     def plan_reasons(self, minute_start: int, minute_end: int) -> list:
         """

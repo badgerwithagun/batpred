@@ -2903,7 +2903,18 @@ class Plan:
         # Creation prediction object, with the table that lets its target exports cancel those slots (None with the switch off)
         car_slots_model = self.car_charging_slots_model()
         car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
-        self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
+        self.prediction = Prediction(
+            self,
+            pv_forecast_minute_step,
+            pv_forecast_minute10_step,
+            load_minutes_step,
+            load_minutes_step10,
+            pv_forecast_minute90_step,
+            load_minutes_step90,
+            car_charging_slots=car_slots_model,
+            car_cancel=car_cancel,
+            charge_rate_periods=self.plugin_charge_rate_periods(),
+        )
         # The kernel spreads one batched fan-out across threads with the GIL released for the whole
         # call, so these are real cores - unlike a Python ThreadPool, which peaked at 1.15x on two
         # threads and then degraded below serial (perf/threadpool-prototype).
