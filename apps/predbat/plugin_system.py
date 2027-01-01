@@ -364,7 +364,9 @@ class PluginSystem:
 
             self.log(f"Scanning for plugins in: {plugin_dir}")
 
-            for filename in os.listdir(plugin_dir):
+            # By file name, so plugins load, and their chained hooks run, in the same order every start: a plugin
+            # that reads what another adds (for example with adjust_io_slots) can be named to come after it
+            for filename in sorted(os.listdir(plugin_dir)):
                 if filename.endswith("_plugin.py"):
                     plugin_name = filename[:-3]  # Remove .py extension
 
