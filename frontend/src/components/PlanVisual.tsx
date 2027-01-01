@@ -7,6 +7,7 @@ import type { Plan } from '../types/plan'
 import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
 import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getEffectivePlanState, getSocColour, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
+import { getPluginReasonText } from '../utils/planReasons'
 
 import './PlanVisual.css'
 import { formatPlanTime, planDateKey, planHour } from '../utils/planTime'
@@ -365,7 +366,7 @@ function buildTimelineEvents(
      * action window. Internal state changes later in the
      * same window remain intentionally hidden here.
      */
-    const reason = first.reasons?.[0]
+    const reason = first.reasons?.find((entry) => !entry.plugin)
 
     let explanation: string | undefined
 
@@ -390,6 +391,13 @@ function buildTimelineEvents(
 
         currency_unit: currencyMinor
       })
+    }
+
+    // Plugins' reasons for any row of the event follow Predbat's
+    const pluginReason = getPluginReasonText(plan, eventRows)
+
+    if (pluginReason) {
+      explanation = explanation ? `${explanation} ${pluginReason}` : pluginReason
     }
 
     events.push({

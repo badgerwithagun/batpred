@@ -2237,7 +2237,8 @@ class Output:
             json_row["state_mixed"] = raw_state_mixed
             json_row["state_html"] = state
 
-            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons + plugin_reasons
+            # Marked, so the plan page can show a plugin's reasons apart from Predbat's
+            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons + [dict(reason, plugin=True) for reason in plugin_reasons]
 
             # Parse state_html to extract structured data for client-side rendering
             if split and "</td><td" in state:
