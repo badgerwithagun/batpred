@@ -24,6 +24,7 @@ from utils import (
     remove_intersecting_windows,
     rate_curve_function,
     find_charge_rate,
+    charge_low_power_at,
     calc_percent_limit,
     in_iboost_slot,
     in_car_slot,
@@ -127,6 +128,7 @@ class Prediction(PredictionBatch):
         kernel_static_cache=None,
         car_charging_slots=None,
         car_cancel=None,
+        charge_rate_periods=(),
     ):
         """Build a Prediction, optionally copying simulation state from a base PredBat instance.
 
@@ -141,9 +143,14 @@ class Prediction(PredictionBatch):
 
         car_cancel, when given, is the car_cancel.CarCancelTable for those slots: a target export over a slot in
         it cancels that slot in the prediction. Only the live plan passes one; None leaves the engine unchanged.
+
+        charge_rate_periods is plugin_system.charge_rate_periods(): (start_minute, end_minute, rate) periods in
+        which plugins set full rate or low power charging. Only the live plan passes them. They change the
+        charge rate only in the runs that model low power (best, best10, best90 and test), as the setting does.
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
+        self.charge_rate_periods = tuple(charge_rate_periods or ())
         if base:
             self.minutes_now = base.minutes_now
             self.log = base.log
@@ -805,7 +812,11 @@ class Prediction(PredictionBatch):
         export_limit = self.export_limit * step
         pv_ac_limit = self.pv_ac_limit * step
         site_import_limit = self.site_import_limit * step
-        set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
+        # Low power charging is modelled only in these runs; plugin periods can turn it on or off by the minute
+        low_power_modelled = self.set_charge_window and (save in ["best", "best10", "best90", "test"])
+        set_charge_low_power = low_power_modelled and self.set_charge_low_power
+        charge_rate_periods = self.charge_rate_periods if low_power_modelled else ()
+        any_low_power = set_charge_low_power or any(rate == "low_power" for _, _, rate in charge_rate_periods)
         carbon_enable = self.carbon_enable
         reserve = self.reserve
         soc_max = self.soc_max
@@ -869,7 +880,7 @@ class Prediction(PredictionBatch):
         # PV forecast remaining from each step to the end of the forecast, used to work out how much PV a charge
         # window still overlaps with as low power charging must be abandoned when the sun is contributing
         pv_remaining_kwh = {}
-        if set_charge_low_power:
+        if any_low_power:
             pv_remaining = 0.0
             for minute_step in range(((self.forecast_minutes - 1) // step) * step, -1, -step):
                 pv_remaining += pv_forecast_minute_step_flat.get(minute_step, 0.0)
@@ -1276,7 +1287,8 @@ class Prediction(PredictionBatch):
 
                 # How much PV is still to come before this charge window closes?
                 pv_window_kwh = 0.0
-                if set_charge_low_power:
+                low_power_now = charge_low_power_at(minute_absolute, set_charge_low_power, charge_rate_periods) if charge_rate_periods else set_charge_low_power
+                if low_power_now:
                     window_end_step = min(max(((charge_window[charge_window_n]["end"] - self.minutes_now) // step) * step, minute), self.forecast_minutes)
                     pv_window_kwh = pv_remaining_kwh.get(minute, 0.0) - pv_remaining_kwh.get(window_end_step, 0.0)
 
@@ -1288,7 +1300,7 @@ class Prediction(PredictionBatch):
                     battery_rate_max_charge_combined,
                     soc_max,
                     charge_rate_curve,
-                    set_charge_low_power,
+                    low_power_now,
                     self.charge_low_power_margin,
                     battery_rate_min,
                     battery_rate_max_scaling,

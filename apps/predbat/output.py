@@ -42,6 +42,7 @@ from const import (
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
+    charge_low_power_at,
     local_day_end_minute,
     start_of_local_day,
     dp0,
@@ -1374,8 +1375,9 @@ class Output:
         """
         window = self.charge_window_best[charge_window_n]
         soc = self.predict_soc_best.get(minute_relative_start, self.soc_kw)
+        low_power = charge_low_power_at(minute_start, self.set_charge_low_power, self.plugin_charge_rate_periods())
         pv_window_kwh = 0.0
-        if self.set_charge_low_power:
+        if low_power:
             window_end_rel = min(window["end"] - self.minutes_now, self.forecast_minutes)
             pv_window_kwh = sum(pv_forecast_minute_step.get(m, 0.0) for m in range(minute_relative_start, window_end_rel, PREDICT_STEP))
         _, charge_rate_now_curve = find_charge_rate(
@@ -1386,7 +1388,7 @@ class Output:
             self.battery_rate_max_charge,
             self.soc_max,
             rate_grid_curve(self.rate_grids()[0], self.battery_temperature, rated=self.battery_rate_max_charge),
-            self.set_charge_low_power,
+            low_power,
             self.charge_low_power_margin,
             self.battery_rate_min,
             self.battery_rate_max_scaling,
@@ -1540,6 +1542,10 @@ class Output:
         # Reason templates are shared by the legacy and modern plan views. Replace the
         # historical pence label once here so every client receives the configured minor unit.
         raw_plan["reason_templates"] = {code: template.replace("p/kWh", "{}/kWh".format(self.currency_symbols[1])) for code, template in REASON_TEMPLATES.items()}
+        # Reasons plugins registered for the stretches of the plan they changed, as they wrote them
+        plugin_system = getattr(self, "plugin_system", None)
+        if plugin_system:
+            raw_plan["reason_templates"].update({code: template for code, template in plugin_system.reason_templates.items() if code not in REASON_TEMPLATES})
 
         raw_plan["description"] = [line.strip()[2:] if line.strip().startswith("- ") else line.strip() for line in self.text_plan_raw.splitlines() if line.strip()]
 
@@ -1997,6 +2003,11 @@ class Output:
                     state += " &#128681;"
                     warning_reasons.append({"code": "status_warning", "params": {"warnings": "; ".join(slot_warnings)}})
 
+            # Flag a slot a plugin has given a reason for: it changed something Predbat plans around
+            plugin_reasons = plugin_system.plan_reasons(minute_start, minute_end) if plugin_system else []
+            if plugin_reasons:
+                state += " &#129513;"
+
             # Alert
             if in_alert:
                 soc_sym = "&#127785; " + soc_sym
@@ -2226,7 +2237,8 @@ class Output:
             json_row["state_mixed"] = raw_state_mixed
             json_row["state_html"] = state
 
-            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons
+            # Marked, so the plan page can show a plugin's reasons apart from Predbat's
+            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons + [dict(reason, plugin=True) for reason in plugin_reasons]
 
             # Parse state_html to extract structured data for client-side rendering
             if split and "</td><td" in state:
@@ -3214,6 +3226,12 @@ class Output:
                     pass
                 else:
                     notify_message = f"{self.prefix.capitalize()} status change to: {message}{extra}"
+                    # Say why, when a plugin has given a reason for now
+                    plugin_system = getattr(self, "plugin_system", None)
+                    if plugin_system:
+                        explanations = plugin_system.render_reasons(plugin_system.plan_reasons(self.minutes_now, self.minutes_now + 1))
+                        if explanations:
+                            notify_message += " (" + " ".join(explanations) + ")"
                     self.previous_status = message
 
             error_count = self.get_state_wrapper(self.prefix + ".status", attribute="error_count", default=0)

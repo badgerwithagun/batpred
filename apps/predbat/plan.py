@@ -736,9 +736,14 @@ class Plan:
         before the car has been seen either way inside one.
 
         Trusted unless octopus_intelligent_trust_slots is Off, which reverses that for an Octopus
-        Intelligent car: its slots are assumed not to happen until the car is seen charging in one.
+        Intelligent car: its slots are assumed not to happen until the car is seen charging in one. A car with a
+        dispatch still to end that a plugin marked trusted (adjust_io_slots()) is trusted all the same: the plugin
+        starts that charge itself. The decision is per car, so its other dispatches are trusted with it.
         """
-        return self.octopus_intelligent_trust_slots or not self.dynamic_load_car_is_octopus(car_n)
+        if self.octopus_intelligent_trust_slots or not self.dynamic_load_car_is_octopus(car_n):
+            return True
+        trusted = getattr(self, "octopus_slots_trusted", {}).get(car_n, [])
+        return any(end_minutes > self.minutes_now for _start_minutes, end_minutes in trusted)
 
     def dynamic_load_car_active(self, car_n):
         """
@@ -2903,7 +2908,18 @@ class Plan:
         # Creation prediction object, with the table that lets its target exports cancel those slots (None with the switch off)
         car_slots_model = self.car_charging_slots_model()
         car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
-        self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
+        self.prediction = Prediction(
+            self,
+            pv_forecast_minute_step,
+            pv_forecast_minute10_step,
+            load_minutes_step,
+            load_minutes_step10,
+            pv_forecast_minute90_step,
+            load_minutes_step90,
+            car_charging_slots=car_slots_model,
+            car_cancel=car_cancel,
+            charge_rate_periods=self.plugin_charge_rate_periods(),
+        )
         # The kernel spreads one batched fan-out across threads with the GIL released for the whole
         # call, so these are real cores - unlike a Python ThreadPool, which peaked at 1.15x on two
         # threads and then degraded below serial (perf/threadpool-prototype).

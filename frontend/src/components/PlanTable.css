@@ -466,6 +466,11 @@
   color: var(--color-danger-text);
 }
 
+/* A plugin gave a reason for the slot: its text is the icon's title and is in the action tooltip */
+.plan-plugin-reason {
+  color: var(--color-text-muted);
+}
+
 /*
  * Fit to width zooms the table, so its pop-ups undo the zoom to stay readable.
  * Popups are placed in viewport pixels too (position: fixed), so they must not be zoomed with the table.

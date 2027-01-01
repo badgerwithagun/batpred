@@ -18,6 +18,7 @@ import importlib.util
 import inspect
 import os
 import queue
+import re
 import threading
 from typing import List, Callable
 
@@ -40,6 +41,13 @@ class PluginSystem:
         self.state_queue = None
         self.state_thread = None
         self.state_lock = threading.Lock()
+        # Plan explanations: reason code -> template registered with register_reason(), and each source's
+        # reasons for stretches of the plan, set with set_plan_reasons()
+        self.reason_templates = {}
+        self.plan_reasons_by_source = {}
+        self.reasons_lock = threading.Lock()
+        # Each source's charge rate periods, set with set_charge_rate()
+        self.charge_rates_by_source = {}
 
     def register_hook(self, hook_name: str, callback: Callable):
         """
@@ -151,6 +159,167 @@ class PluginSystem:
             finally:
                 self.state_queue.task_done()
 
+    def register_reason(self, code: str, template: str):
+        """
+        Register a reason a plugin can give for part of the plan, shown with Predbat's own reasons
+
+        The template is a plain-text sentence with {placeholder} names, filled from the params given with
+        set_plan_reasons(). Predbat's own reason codes can't be replaced; registering a code again replaces
+        the template.
+
+        Args:
+            code (str): A code for the reason, unique to the plugin, for example "car_planner_top_up"
+            template (str): The sentence, for example "Charging the car to {target_percent}% before {ready_time}."
+
+        Raises:
+            ValueError: if the code or template isn't a non-empty string, or the code is one of Predbat's own
+        """
+        from output import REASON_TEMPLATES
+
+        if not isinstance(code, str) or not code or not isinstance(template, str) or not template:
+            raise ValueError("A reason needs a code and a template, both non-empty strings")
+        if code in REASON_TEMPLATES:
+            raise ValueError(f"Reason code {code} is one of Predbat's own")
+        with self.reasons_lock:
+            self.reason_templates[code] = template
+        self.log(f"Registered plan reason: {code}")
+
+    def set_plan_reasons(self, source: str, reasons: list):
+        """
+        Replace the reasons a source gives for stretches of the plan
+
+        Each reason is a dict with start and end (timezone-aware datetimes, end after start), code (registered
+        with register_reason()) and optionally params (a dict for the template). A plan row that overlaps a
+        reason shows it with Predbat's own, and Predbat's status change notification names the reasons that
+        cover the time it is sent. An empty list clears the source's reasons. The whole list is checked before
+        any of it replaces the last one.
+
+        Args:
+            source (str): Who gives the reasons, usually the plugin's name
+            reasons (list): The reasons
+
+        Raises:
+            ValueError: if a reason is malformed or its code isn't registered
+        """
+        checked = []
+        with self.reasons_lock:
+            for reason in reasons or []:
+                if not isinstance(reason, dict):
+                    raise ValueError(f"Plan reason from {source} isn't a dict: {reason}")
+                start = reason.get("start")
+                end = reason.get("end")
+                code = reason.get("code")
+                params = reason.get("params") or {}
+                if not hasattr(start, "utcoffset") or not hasattr(end, "utcoffset") or start.utcoffset() is None or end.utcoffset() is None:
+                    raise ValueError(f"Plan reason from {source} needs timezone-aware start and end datetimes: {reason}")
+                if end <= start:
+                    raise ValueError(f"Plan reason from {source} ends before it starts: {reason}")
+                if code not in self.reason_templates:
+                    raise ValueError(f"Plan reason from {source} has an unregistered code: {code}")
+                if not isinstance(params, dict):
+                    raise ValueError(f"Plan reason from {source} has params that aren't a dict: {reason}")
+                checked.append({"start": start, "end": end, "code": code, "params": dict(params)})
+            if checked:
+                self.plan_reasons_by_source[source] = checked
+            else:
+                self.plan_reasons_by_source.pop(source, None)
+
+    def set_charge_rate(self, source: str, periods: list):
+        """
+        Replace the periods in which a source sets how fast the battery charges in a charge window
+
+        Each period is a dict with start and end (timezone-aware datetimes, end after start) and rate: "full"
+        charges at the full rate even with low power charging on, "low_power" charges at the lowest rate that
+        still reaches the target by the end of the window, even with low power charging off. Outside the
+        periods, the set_charge_low_power setting applies. Where periods from different sources overlap,
+        "full" wins. Predbat's plan, the charge rates on the plan page and the rate sent to the inverter all
+        follow the periods. The rate only changes how fast a charge window charges: it doesn't make Predbat
+        charge. An empty list clears the source's periods. The whole list is checked before any of it
+        replaces the last one.
+
+        Args:
+            source (str): Who sets the periods, usually the plugin's name
+            periods (list): The periods
+
+        Raises:
+            ValueError: if a period is malformed or its rate isn't "full" or "low_power"
+        """
+        from utils import CHARGE_RATE_MODES
+
+        checked = []
+        for period in periods or []:
+            if not isinstance(period, dict):
+                raise ValueError(f"Charge rate period from {source} isn't a dict: {period}")
+            start = period.get("start")
+            end = period.get("end")
+            rate = period.get("rate")
+            if not hasattr(start, "utcoffset") or not hasattr(end, "utcoffset") or start.utcoffset() is None or end.utcoffset() is None:
+                raise ValueError(f"Charge rate period from {source} needs timezone-aware start and end datetimes: {period}")
+            if end <= start:
+                raise ValueError(f"Charge rate period from {source} ends before it starts: {period}")
+            if rate not in CHARGE_RATE_MODES:
+                raise ValueError(f"Charge rate period from {source} has rate {rate!r}: only {', '.join(CHARGE_RATE_MODES)} are supported")
+            checked.append((start, end, rate))
+        with self.reasons_lock:
+            if checked:
+                self.charge_rates_by_source[source] = checked
+            else:
+                self.charge_rates_by_source.pop(source, None)
+
+    def charge_rate_periods(self) -> tuple:
+        """
+        Every source's charge rate periods, in minutes after Predbat's midnight_utc
+
+        Returns:
+            tuple: (start_minute, end_minute, rate) for each period, for utils.charge_low_power_at()
+        """
+        midnight_utc = self.base.midnight_utc
+        with self.reasons_lock:
+            return tuple(((start - midnight_utc).total_seconds() / 60, (end - midnight_utc).total_seconds() / 60, rate) for periods in self.charge_rates_by_source.values() for start, end, rate in periods)
+
+    def plan_reasons(self, minute_start: int, minute_end: int) -> list:
+        """
+        The plugin reasons for a stretch of the plan, as {code, params} entries like Predbat's own
+
+        Args:
+            minute_start (int): Start, in minutes after Predbat's midnight_utc
+            minute_end (int): End (exclusive), in minutes after midnight_utc
+
+        Returns:
+            list: One entry per overlapping reason, in the order the sources first gave reasons, without repeats
+        """
+        midnight_utc = self.base.midnight_utc
+        found = []
+        with self.reasons_lock:
+            for reasons in self.plan_reasons_by_source.values():
+                for reason in reasons:
+                    start = (reason["start"] - midnight_utc).total_seconds() / 60
+                    end = (reason["end"] - midnight_utc).total_seconds() / 60
+                    entry = {"code": reason["code"], "params": reason["params"]}
+                    if start < minute_end and end > minute_start and entry not in found:
+                        found.append(entry)
+        return found
+
+    def render_reasons(self, reasons: list) -> List[str]:
+        """
+        Fill in the templates of {code, params} reason entries, as the plan page does
+
+        Args:
+            reasons (list): Entries from plan_reasons()
+
+        Returns:
+            List[str]: One sentence per entry; a placeholder without a param is left as it is
+        """
+        with self.reasons_lock:
+            templates = dict(self.reason_templates)
+        sentences = []
+        for reason in reasons:
+            template = templates.get(reason["code"])
+            if template:
+                params = reason.get("params") or {}
+                sentences.append(re.sub(r"\{(\w+)\}", lambda match: str(params[match.group(1)]) if match.group(1) in params else match.group(0), template))
+        return sentences
+
     def default_plugin_dirs(self) -> List[str]:
         """
         The directories discover_plugins() searches when it is given none
@@ -195,7 +364,9 @@ class PluginSystem:
 
             self.log(f"Scanning for plugins in: {plugin_dir}")
 
-            for filename in os.listdir(plugin_dir):
+            # By file name, so plugins load, and their chained hooks run, in the same order every start: a plugin
+            # that reads what another adds (for example with adjust_io_slots) can be named to come after it
+            for filename in sorted(os.listdir(plugin_dir)):
                 if filename.endswith("_plugin.py"):
                     plugin_name = filename[:-3]  # Remove .py extension
 

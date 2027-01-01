@@ -330,6 +330,41 @@ def _test_discover_strategies(my_predbat):
     return False
 
 
+ORDER_PLUGIN = """
+class OrderPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        plugin_system.register_hook("adjust_io_slots", lambda slots, car_n=None: slots + [__name__])
+"""
+
+
+def _test_discover_order(my_predbat):
+    """discover_plugins loads plugins by file name, whatever order the directory lists them in, so chained hooks run in that order."""
+    from unittest import mock
+
+    import plugin_system as plugin_system_module
+
+    base = _FakeBase()
+    ps = PluginSystem(base)
+    names = ["20_reads_plugin.py", "notes.py", "10_adds_plugin.py", "15_middle_plugin.py"]
+    with _persistent_plugin_dir("discover_order") as plugin_dir:
+        for name in names:
+            _write(plugin_dir, name, ORDER_PLUGIN)
+        with mock.patch.object(plugin_system_module.os, "listdir", return_value=list(names)):
+            ps.discover_plugins([plugin_dir])
+    errors = []
+    if list(ps.plugins) != ["10_adds_plugin", "15_middle_plugin", "20_reads_plugin"]:
+        errors.append("plugins should load in file name order, got {}".format(list(ps.plugins)))
+    result = ps.chain_hooks("adjust_io_slots", [], car_n=0)
+    if result != ["10_adds_plugin", "15_middle_plugin", "20_reads_plugin"]:
+        errors.append("chained hooks should run in file name order, got {}".format(result))
+    for error in errors:
+        print("ERROR: {}".format(error))
+    return bool(errors)
+
+
 def _test_discover_log_lines(my_predbat):
     """The discovery scan logs each directory it scans and the plugins it loaded."""
     base = _FakeBase()
@@ -609,7 +644,7 @@ def _test_adjust_io_slots(my_predbat):
 
         my_predbat.plugin_system = None
         my_predbat.octopus_slots = [[dict(official)]]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if my_predbat.octopus_slots != [[official]]:
             print("ERROR: with no plugin system the dispatches should be unchanged, got {}".format(my_predbat.octopus_slots))
             failed = True
@@ -624,7 +659,7 @@ def _test_adjust_io_slots(my_predbat):
 
         plugin_system.register_hook("adjust_io_slots", add_window)
         my_predbat.plugin_system = plugin_system
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if received != [(0, [official])]:
             print("ERROR: the plugin should be given car 0's dispatches, got {}".format(received))
             failed = True
@@ -633,19 +668,18 @@ def _test_adjust_io_slots(my_predbat):
             failed = True
 
         my_predbat.octopus_slots = [[dict(official)]]
-        my_predbat.adjust_io_slots([None])
-        if my_predbat.octopus_slots != [[official]]:
-            print("ERROR: a car with no dispatch sensor should be left alone, got {}".format(my_predbat.octopus_slots))
+        if my_predbat.adjust_io_slots([]) != [] or my_predbat.octopus_slots != [[official]]:
+            print("ERROR: a car not asked for should be left alone, got {}".format(my_predbat.octopus_slots))
             failed = True
 
         plugin_system.hooks["adjust_io_slots"] = [lambda slots, car_n=None: [{"start": "not a time", "end": "later"}]]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         if my_predbat.octopus_slots != [[official]]:
             print("ERROR: an undecodable result should be ignored, got {}".format(my_predbat.octopus_slots))
             failed = True
 
         plugin_system.hooks["adjust_io_slots"] = [add_window]
-        my_predbat.adjust_io_slots(["binary_sensor.dispatches"])
+        my_predbat.adjust_io_slots([0])
         my_predbat.forecast_minutes = 2 * 24 * 60
         my_predbat.args["octopus_slot_low_rate"] = True
         my_predbat.args["octopus_slot_max"] = 48
@@ -664,6 +698,91 @@ def _test_adjust_io_slots(my_predbat):
                 my_predbat.args.pop(name, None)
             else:
                 my_predbat.args[name] = value
+    return failed
+
+
+def _test_adjust_io_slots_unwired(my_predbat):
+    """A car with no dispatch sensor gets a plugin's dispatches as its charging slots and cheap rate, unless off."""
+    if my_predbat is None:
+        return False
+    import copy
+
+    from tests.test_car_charging_now import STATE_FIELDS, _car
+
+    fields = STATE_FIELDS + ("plugin_system", "car_plugin_slot_cars", "car_charging_plan_enable", "car_planned_by_predbat", "octopus_slots_trusted", "octopus_intelligent_trust_slots")
+    saved = {name: copy.deepcopy(getattr(my_predbat, name, None)) for name in fields}
+    saved_slot = my_predbat.args.pop("octopus_intelligent_slot", None)
+    failed = False
+    try:
+        added = _dispatch(my_predbat, 17 * 60, 18 * 60)
+        received = []
+
+        def add_window(slots, car_n=None):
+            """Records what it was given and adds a dispatch."""
+            received.append((car_n, list(slots)))
+            return slots + [dict(added)]
+
+        def prepare(intelligent_charging):
+            _car(my_predbat, False)
+            my_predbat.minutes_now = 12 * 60
+            my_predbat.octopus_intelligent_charging = intelligent_charging
+            my_predbat.octopus_slots = [[]]
+            my_predbat.car_charging_manual_soc = [False]
+            my_predbat.car_charging_battery_size = [100.0]
+            my_predbat.car_charging_plan_enable = [False]
+            my_predbat.dispatch_timeline_pending = []
+            plugin_system = PluginSystem(my_predbat)
+            plugin_system.register_hook("adjust_io_slots", add_window)
+            my_predbat.plugin_system = plugin_system
+
+        prepare(True)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        if received != [(0, [])]:
+            print("ERROR: the plugin should be given the unwired car's empty dispatches, got {}".format(received))
+            failed = True
+        if my_predbat.octopus_slots != [[added]]:
+            print("ERROR: the unwired car should keep the plugin's dispatch, got {}".format(my_predbat.octopus_slots))
+            failed = True
+        slots = my_predbat.car_charging_slots[0]
+        if not slots or slots[0]["start"] != 17 * 60 or my_predbat.car_plugin_slot_cars != {0} or not my_predbat.car_charging_planned[0]:
+            print("ERROR: the plugin's dispatch should be the car's charging slot, got {} {}".format(slots, my_predbat.car_plugin_slot_cars))
+            failed = True
+        my_predbat.fetch_sensor_data_car_planning()
+        if my_predbat.car_charging_slots[0] != slots or 0 in my_predbat.car_planned_by_predbat:
+            print("ERROR: car planning should keep the plugin's slot for a car with car_charging_plan_enable off, got {}".format(my_predbat.car_charging_slots[0]))
+            failed = True
+
+        # With octopus_intelligent_trust_slots off the dispatch isn't trusted before the car charges in it, unless marked
+        my_predbat.octopus_intelligent_trust_slots = False
+        my_predbat.octopus_slots_trusted = {}
+        if my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: an unmarked plugin dispatch shouldn't be trusted with octopus_intelligent_trust_slots off")
+            failed = True
+        added["trusted"] = True
+        prepare(True)
+        my_predbat.octopus_slots_trusted = {}
+        my_predbat.fetch_sensor_data_cars(save=False)
+        my_predbat.octopus_intelligent_trust_slots = False
+        if my_predbat.octopus_slots_trusted.get(0) != [(17 * 60, 18 * 60)] or not my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: a dispatch the plugin marked trusted should be trusted, got {}".format(my_predbat.octopus_slots_trusted))
+            failed = True
+        my_predbat.minutes_now = 18 * 60
+        if my_predbat.dynamic_load_car_trusted_by_default(0):
+            print("ERROR: a trusted dispatch that has ended shouldn't keep the car trusted")
+            failed = True
+        del added["trusted"]
+
+        received.clear()
+        prepare(False)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        if received or my_predbat.octopus_slots != [[]] or my_predbat.car_charging_slots != [[]] or my_predbat.car_plugin_slot_cars:
+            print("ERROR: with octopus_intelligent_charging off the plugin shouldn't be asked, got {} {}".format(received, my_predbat.octopus_slots))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if saved_slot is not None:
+            my_predbat.args["octopus_intelligent_slot"] = saved_slot
     return failed
 
 
@@ -873,8 +992,10 @@ _SUBTESTS = [
     ("call_hooks", _test_call_hooks),
     ("chain_hooks", _test_chain_hooks),
     ("watch_state", _test_watch_state),
+    ("discover_order", _test_discover_order),
     ("adjust_io_slots", _test_adjust_io_slots),
     ("adjust_session_rates", _test_adjust_session_rates),
+    ("adjust_io_slots_unwired", _test_adjust_io_slots_unwired),
     ("discover_strategies", _test_discover_strategies),
     ("discover_log_lines", _test_discover_log_lines),
     ("discover_broken_plugin", _test_discover_broken_plugin),

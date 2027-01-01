@@ -147,7 +147,7 @@ def test_rate_survives_refresh(test_name, my_predbat):
     return _check(test_name, "charge rate after refresh_config", inv.get_current_charge_rate(), 2500)
 
 
-def test_execute_plan_sends_this_cycles_rate(test_name, my_predbat, rate_max=RATE_MAX):
+def test_execute_plan_sends_this_cycles_rate(test_name, my_predbat, rate_max=RATE_MAX, full_rate_period=False):
     """
     Through execute_plan(): the first start call of a window carries the rate planned for that cycle.
 
@@ -158,6 +158,9 @@ def test_execute_plan_sends_this_cycles_rate(test_name, my_predbat, rate_max=RAT
     Run at 10kW too, where a register's 5% deadband (500W) is wider than the lowest low power rate
     (400W): a rate Predbat holds itself must still move off the 0 an export holds, or the charge is sent
     {power} 0 and never starts.
+
+    With full_rate_period, a plugin has set the window to full rate (plugin_system.set_charge_rate), so the
+    maximum is planned despite low power charging.
     """
     print("**** Running Test: {} ****".format(test_name))
     ha = my_predbat.ha_interface
@@ -182,6 +185,15 @@ def test_execute_plan_sends_this_cycles_rate(test_name, my_predbat, rate_max=RAT
     my_predbat.battery_rate_max_charge = my_predbat.battery_rate_max_discharge = my_predbat.battery_rate_max_export = my_predbat.battery_rate_max_charge_dc = rate_max / 60000
     my_predbat.pv_forecast_minute = {}
     now = my_predbat.minutes_now
+    saved_plugin_system = my_predbat.plugin_system
+    if full_rate_period:
+        from datetime import timedelta
+
+        from plugin_system import PluginSystem
+
+        my_predbat.plugin_system = PluginSystem(my_predbat)
+        window_start = my_predbat.midnight_utc + timedelta(minutes=now)
+        my_predbat.plugin_system.set_charge_rate("slot", [{"start": window_start, "end": window_start + timedelta(minutes=240), "rate": "full"}])
 
     def plan(mode):
         """Plan an idle, charging or exporting cycle starting now."""
@@ -207,18 +219,24 @@ def test_execute_plan_sends_this_cycles_rate(test_name, my_predbat, rate_max=RAT
             ha.service_store_enable = False
 
     failed = False
-    for after in ("idle", "export"):
-        # Each case starts from an idle cycle, which sets both rates to the maximum
-        cycle("idle")
-        if after == "export":
-            cycle("export")
-        sent = cycle("charge")
-        planned = inv.rate_last_set.get("charge")
-        if not planned or planned >= rate_max:
-            print("ERROR: {} charge after {}: expected a low power rate to be planned, got {}".format(test_name, after, planned))
-            failed = True
-        failed |= _check(test_name, "first charge_start_service power after {}".format(after), sent, [planned])
-        failed |= _check(test_name, "second charge cycle at the same rate after {}".format(after), cycle("charge"), [])
+    try:
+        for after in ("idle", "export"):
+            # Each case starts from an idle cycle, which sets both rates to the maximum
+            cycle("idle")
+            if after == "export":
+                cycle("export")
+            sent = cycle("charge")
+            planned = inv.rate_last_set.get("charge")
+            if full_rate_period:
+                failed |= _check(test_name, "first charge_start_service power in a full rate period after {}".format(after), sent, [rate_max])
+            else:
+                if not planned or planned >= rate_max:
+                    print("ERROR: {} charge after {}: expected a low power rate to be planned, got {}".format(test_name, after, planned))
+                    failed = True
+                failed |= _check(test_name, "first charge_start_service power after {}".format(after), sent, [planned])
+            failed |= _check(test_name, "second charge cycle at the same rate after {}".format(after), cycle("charge"), [])
+    finally:
+        my_predbat.plugin_system = saved_plugin_system
     return failed
 
 
@@ -469,6 +487,14 @@ def run_inverter_rate_no_entity_execute_tests(my_predbat):
     """execute_plan() sends this cycle's rate to a script-driven inverter, at 6kW."""
     try:
         return test_execute_plan_sends_this_cycles_rate("inverter_rate_no_entity_execute_plan", my_predbat)
+    finally:
+        INVERTER_DEF.pop(SCRIPT_TYPE, None)
+
+
+def run_inverter_rate_no_entity_execute_full_rate_tests(my_predbat):
+    """As run_inverter_rate_no_entity_execute_tests() with a plugin's full rate period over the window."""
+    try:
+        return test_execute_plan_sends_this_cycles_rate("inverter_rate_no_entity_execute_plan_full_rate", my_predbat, full_rate_period=True)
     finally:
         INVERTER_DEF.pop(SCRIPT_TYPE, None)
 

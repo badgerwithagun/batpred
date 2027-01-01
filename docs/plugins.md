@@ -6,7 +6,7 @@ Hooks run on Predbat's own update thread (or, for `on_web_start`, while the web 
 
 ## Writing a plugin
 
-A plugin is a Python file whose name ends in `_plugin.py`. At start-up Predbat looks for these files in three places:
+A plugin is a Python file whose name ends in `_plugin.py`. Predbat loads them in file name order within each place, so a prefix such as `10_` sets the order their hooks run in. At start-up Predbat looks for these files in three places:
 
 - the directory that holds Predbat's own `.py` files
 - a `plugins` directory inside it
@@ -58,7 +58,7 @@ A method with a hook's name that is not registered this way is never called. The
 
 - `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
 - `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
-- `adjust_io_slots` - each update cycle, for each Octopus Intelligent car, once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
+- `adjust_io_slots` - each update cycle, for each Octopus Intelligent car (and each car with no dispatch sensor), once Octopus's dispatches are in and before they become the car's charging slots and cheap rates. See [Adjusting Intelligent dispatches](#adjusting-intelligent-dispatches).
 - `adjust_session_rates` - each update cycle, for the import rates and then the export rates, once Predbat's own saving, free and Axle sessions are in and before the rate overrides. See [Adding sessions to the rates](#adding-sessions-to-the-rates).
 - `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
@@ -86,7 +86,11 @@ class ExpectedDispatchPlugin:
         return slots + [{"start": start.isoformat(), "end": end.isoformat(), "charge_in_kwh": 4.0, "source": "smart-charge", "location": "AT_HOME"}]
 ```
 
-The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
+The list a callback returns goes on everywhere Octopus's own dispatches go: the car's charging slots, the cheap import rate in those half hours (with the daily cap), and the check that replans when the dispatches change. Callbacks run in the order they were registered, each given the last one's result. Plugins load in file name order, so a plugin that reads what another adds can be named to sort after it (for example `10_car_plugin.py` and `20_rates_plugin.py`). A callback that raises is logged and skipped, and a result Predbat can't read as dispatches is logged and ignored, so the car keeps the dispatches it had. The callbacks run every cycle, so keep them quick.
+
+The callbacks are also called for a car with no dispatch sensor, with an empty list. Octopus Direct wires no sensor for a device Octopus reports as suspended (Smart Control off), so a plugin that plans the car's next charge can add it before turning Smart Control on. The dispatches it returns become the car's charging slots and cheap rates in the same way, and the car isn't planned by Predbat's own car planner, even with `car_charging_plan_enable` off. With `octopus_intelligent_charging` off they aren't called for such a car.
+
+A dispatch a callback adds can carry `"trusted": True`. With `octopus_intelligent_trust_slots` off, Predbat doesn't believe a car's dispatches, or give them the cheap rate, until the car is seen charging in one. A trusted dispatch still to end makes the car trusted from the start, as the switch being on would, because the plugin starts that charge itself. The check is per car, so the car's other dispatches are trusted with it. A car that stays idle in a dispatch past the grace time is still cancelled.
 
 ## Adding sessions to the rates
 
@@ -130,6 +134,62 @@ class CarHoldPlugin:
 ```
 
 Only changes of the state itself are passed. An attribute that changes on its own, with the same state, is not. Predbat's own copy of the entity is updated before the callback is queued, so `self.base.get_state_wrapper()` gives the new state or a later one. Callbacks run one at a time, in the order the changes arrived, on a thread of their own, so they can call services without holding up Predbat's connection to Home Assistant. They can run while an update cycle is running. A callback that raises is logged, and the next change still reaches it. If callbacks fall more than 1000 changes behind, new changes are logged and dropped.
+
+## Setting the charge rate
+
+A plugin can set how fast the battery charges in a charge window, for stretches of time, without changing the `set_charge_low_power` setting for the rest of the plan. Call `plugin_system.set_charge_rate(source, periods)`. Each period has `start` and `end` (timezone-aware datetimes) and `rate`:
+
+- `"full"` charges at the full rate, even with low power charging on.
+- `"low_power"` charges at the lowest rate that still reaches the target by the end of the window, even with low power charging off.
+
+Outside the periods, the setting applies. Where periods from different sources overlap, `"full"` wins, since it can only help reach the target. Each call replaces everything that source set before, and an empty list clears it. A list with a malformed period raises `ValueError` and leaves the last list in place. A rate in kW isn't supported and raises `ValueError`: Predbat picks its plan assuming the full rate, so a lower fixed rate could miss the target.
+
+```python
+class SlotChargePlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        self.plugin_system = plugin_system
+        plugin_system.register_hook("adjust_io_slots", self.adjust_io_slots)
+
+    def adjust_io_slots(self, slots, car_n):
+        # Charge at the full rate through each daytime dispatch, even with low power charging on
+        periods = [{"start": str2time(slot["start"]), "end": str2time(slot["end"]), "rate": "full"} for slot in slots]
+        self.plugin_system.set_charge_rate("slot_charge", periods)
+        return None
+```
+
+The plan, the charge rate shown on the plan page and the rate sent to the inverter all follow the periods. The rate only changes how fast a charge window charges: it doesn't make Predbat charge. Set the periods in a hook that runs before the plan is calculated, such as `adjust_io_slots`, so the plan uses them in the same cycle. Give a reason for them too (see below), so the plan page says why.
+
+## Explaining changes to the plan
+
+A plugin that changes what Predbat plans around, such as the dispatches, the rates or the battery mode, should say why, so the plan and the notifications don't leave people guessing. Register each reason once with `plugin_system.register_reason(code, template)`. The template is a plain-text sentence with `{placeholder}` names. Then, whenever the plugin changes something, give the stretches of the plan it affects with `plugin_system.set_plan_reasons(source, reasons)`:
+
+```python
+class CarPlannerPlugin:
+    def __init__(self, base):
+        self.base = base
+
+    def register_hooks(self, plugin_system):
+        self.plugin_system = plugin_system
+        plugin_system.register_reason("car_planner_top_up", "Car planner: charging the car to {target_percent}% to refill the house battery.")
+        plugin_system.register_hook("adjust_io_slots", self.adjust_io_slots)
+
+    def adjust_io_slots(self, slots, car_n):
+        start = self.base.midnight_utc.replace(hour=17)
+        end = self.base.midnight_utc.replace(hour=18)
+        self.plugin_system.set_plan_reasons("car_planner", [{"start": start, "end": end, "code": "car_planner_top_up", "params": {"target_percent": 60}}])
+        return slots + [{"start": start.isoformat(), "end": end.isoformat(), "charge_in_kwh": 4.0, "source": "smart-charge", "location": "AT_HOME"}]
+```
+
+Each reason has `start` and `end` (timezone-aware datetimes), a registered `code` and optional `params` for the template. Each call replaces everything that source gave before, and an empty list clears it. A list with a malformed reason raises `ValueError` and leaves the last list in place.
+
+- The plan page adds the reason to every slot it overlaps, after Predbat's own reasons, in the text shown when you hover over the state. The state cell gets a &#129513; mark, in the web plan and the Home Assistant plan card. In the plan table the slot gets a puzzle piece icon whose title is the reason, and the reason follows Predbat's in the action tooltip, the timeline explanation and the summary for now. In the plan data (`raw` of `predbat.plan_html`) a plugin's reasons come last in each row's `reasons`, marked `"plugin": true`.
+- When Predbat's status changes and status notifications are on, the notification adds the reasons that cover that moment, for example `Predbat status change to: Charging (Car planner: charging the car to 60% to refill the house battery.)`.
+- For a notification of its own, a plugin can call `self.base.call_notify(message)`.
+
+Predbat's own reason codes can't be replaced. Set the reasons in the same hook that makes the change, so they match the plan the cycle publishes.
 
 ## Plugin pages and navigation
 

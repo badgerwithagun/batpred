@@ -899,6 +899,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.high_export_rates_tariff = []
         self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(8)]
+        self.car_plugin_slot_cars = set()
+        self.octopus_slots_trusted = {}
         self.octopus_smart_control_off_logged = {}
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0

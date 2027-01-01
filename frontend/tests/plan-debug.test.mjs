@@ -54,6 +54,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planTimeUtilityPath)
       }
 
+      if (specifier.endsWith('/utils/planReasons')) {
+        return loadTypeScriptModule(fileURLToPath(new URL('../src/utils/planReasons.ts', import.meta.url)))
+      }
+
       if (specifier === './Popup') {
         return loadPopup()
       }
@@ -181,6 +185,26 @@ test('historical warnings show a flag and all errors in the action tooltip', () 
   const tooltip = html.match(/class="popup plan-action-tooltip"[^>]*>(.*?)<\/span>/)?.[1]
   assert.ok(tooltip?.includes('Warn: Sensor &lt;unavailable&gt;; Error: Inverter offline'))
   assert.doesNotMatch(renderPlanTable(false), /data-icon="flag"/)
+})
+
+test('a plugin reason shows a puzzle piece and follows the Predbat reason in the action tooltip', () => {
+  const html = renderPlanTable(false, {
+    ...plan,
+    reason_templates: { ...plan.reason_templates, demand_steady: 'Steady demand.', car_top_up: 'Car charges until {end}.' },
+    rows: [{
+      ...row,
+      time: '2020-01-01T12:00:00Z',
+      reasons: [
+        { code: 'demand_steady', params: {} },
+        { code: 'car_top_up', params: { end: '21:00' }, plugin: true }
+      ]
+    }]
+  })
+  assert.match(html, /data-icon="puzzle-piece"/)
+  assert.match(html, /class="[^"]*plan-plugin-reason[^"]*"[^>]*>|title="Car charges until 21:00\."/)
+  const tooltip = html.match(/class="popup plan-action-tooltip"[^>]*>(.*?)<\/span>/)?.[1]
+  assert.ok(tooltip?.includes('Steady demand. Car charges until 21:00.'), tooltip)
+  assert.doesNotMatch(renderPlanTable(false), /data-icon="puzzle-piece"/)
 })
 
 test('EV cells preserve uncertain energy alongside confirmed charging', () => {

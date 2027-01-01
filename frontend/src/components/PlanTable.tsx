@@ -1,4 +1,5 @@
 import Popup from './Popup'
+import { getPluginReasonText } from '../utils/planReasons'
 import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -14,6 +15,7 @@ import {
   faCar,
   faCircleInfo,
   faClock,
+  faPuzzlePiece,
   faCloudBolt,
   faCrosshairs,
   faDownload,
@@ -1120,7 +1122,7 @@ function getReasonLabel(code: string) {
  * by the backend.
  */
 function getReasonText(plan: Plan, row: PlanRow) {
-  const reason = row.reasons?.[0]
+  const reason = row.reasons?.find((entry) => !entry.plugin)
 
   if (!reason) {
     return ''
@@ -1900,6 +1902,7 @@ export default function PlanTable({
               const hasMultipleActions = actions.length > 1
 
               const reason = getReasonText(plan, row)
+              const pluginReason = getPluginReasonText(plan, [row])
               const warnings = row.reasons
                 ?.filter((entry) => entry.code === 'status_warning')
                 .map((entry) => entry.params.warnings)
@@ -1935,6 +1938,7 @@ export default function PlanTable({
               const actionTooltip = [
                 rateEvent?.description ?? '',
                 reason || 'No additional explanation is available for this slot.',
+                pluginReason,
                 warnings
               ].filter(Boolean).join(' ')
 
@@ -2037,6 +2041,15 @@ export default function PlanTable({
 
                               <span>{rateEvent.label}</span>
                             </span>
+                          )}
+
+                          {pluginReason && (
+                            <FontAwesomeIcon
+                              icon={faPuzzlePiece}
+                              className="plan-plugin-reason"
+                              title={pluginReason}
+                              aria-label={pluginReason}
+                            />
                           )}
 
                           {warnings && (
